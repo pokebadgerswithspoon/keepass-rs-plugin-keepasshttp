@@ -1,0 +1,31 @@
+[package]
+name = "keepass-rs-plugin-keepasshttp"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "A keepass-rs plugin that serves the KeePassHTTP protocol"
+repository = "https://github.com/pokebadgerswithspoon/keepass-rs-plugin-keepasshttp"
+
+[lib]
+name = "keepass_rs_plugin_keepasshttp"
+# The cdylib is what the application loads; the rlib is what the
+# tests link against.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+keepass-plugin-api = { path = "../keepass-rs/crates/keepass-plugin-api" }
+
+aes = "0.9"
+base64 = "0.22"
+cbc = "0.2"
+cipher = "0.5"
+httparse = "1"
+rand = "0.10"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+subtle = "2"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = { version = "1", features = ["derive"] }
