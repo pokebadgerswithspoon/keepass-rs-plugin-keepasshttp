@@ -1,0 +1,118 @@
+# Spec Delta
+
+## Purpose
+
+Holds what the plugin does before it hands a credential over: the
+decision it asks the user for, the answer it remembers, and what it
+tells the user once the credential has gone.
+
+## ADDED Requirements
+
+### Requirement: The user is asked before a credential is handed over
+
+The plugin SHALL ask the user before it hands a credential to a client,
+unless the user has already said that the client may have it, or the
+entry carries the client among the hosts it has allowed.
+
+The entries it found SHALL be handed over only if the user allows them,
+and SHALL NOT be handed over if the user denies them or does not
+answer.
+
+#### Scenario: The user allows the client
+
+- **WHEN** a client asks for a credential the user has not allowed it
+  before
+- **THEN** the plugin asks the user, and hands the credential over when
+  the user allows it
+
+#### Scenario: The user denies the client
+
+- **WHEN** a client asks for a credential and the user denies it
+- **THEN** the plugin hands no credential over
+
+#### Scenario: The user has already allowed the client
+
+- **WHEN** a client asks for a credential and the entry carries the
+  client among the hosts it has allowed
+- **THEN** the plugin hands it over without asking
+
+### Requirement: The question names the client and the entries
+
+The question the plugin asks SHALL name the client, SHALL list the
+entries the plugin found, and SHALL offer the user the choice to allow
+or to deny.
+
+#### Scenario: The question is asked
+
+- **WHEN** the plugin asks the user about a credential
+- **THEN** the question names the client and lists the entries the
+  plugin found
+
+### Requirement: The plugin asks the user one question at a time
+
+The plugin SHALL ask the user at most one question at a time, so that
+a question it asks is never confused with another.
+
+#### Scenario: Two clients ask at once
+
+- **WHEN** two clients ask for credentials while the user is answering
+  the first
+- **THEN** the plugin asks about the second only once the first has
+  been answered
+
+### Requirement: The decision is remembered on the entry
+
+The plugin SHALL keep the hosts it has allowed and the hosts it has
+denied on the entry itself, so that the decision holds for the next
+request and for the entry's other fields.
+
+The plugin SHALL remember the decision only when the user has said to
+remember it, and SHALL NOT remember it otherwise.
+
+#### Scenario: The user remembers the decision
+
+- **WHEN** the user allows a client and says to remember it
+- **THEN** the entry carries the client among the hosts it has allowed
+
+#### Scenario: The user does not remember the decision
+
+- **WHEN** the user allows a client and does not say to remember it
+- **THEN** the entry carries no record of the client
+
+### Requirement: A realm narrows what a request may be given
+
+A request MAY carry a realm, and an entry MAY carry a realm of its own.
+When both carry one, the plugin SHALL hand the entry over only if the
+two realms are the same.
+
+An entry that carries a realm SHALL NOT be handed to a request that
+carries no realm.
+
+#### Scenario: The realms are the same
+
+- **WHEN** a client asks with a realm and the entry carries that realm
+- **THEN** the plugin may hand the entry over
+
+#### Scenario: The realms are not the same
+
+- **WHEN** a client asks with a realm and the entry carries a different
+  one
+- **THEN** the plugin does not hand the entry over
+
+### Requirement: The user is told when a credential has been handed over
+
+The plugin SHALL tell the user when it has handed a credential to a
+client, naming the client and the entries it handed over.
+
+The plugin SHALL NOT tell the user when it handed nothing over.
+
+#### Scenario: A credential is handed over
+
+- **WHEN** the plugin hands a credential to a client
+- **THEN** the user is told which client it was and which entries it
+  was
+
+#### Scenario: Nothing was handed over
+
+- **WHEN** the plugin hands no credential over
+- **THEN** the user is told nothing

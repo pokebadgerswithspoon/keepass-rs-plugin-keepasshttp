@@ -1,0 +1,138 @@
+# configuration Specification
+
+## Purpose
+
+Holds the plugin's own options, and the state it keeps: the keys it
+shares with clients, and the identity of the database it is serving.
+
+## Requirements
+
+### Requirement: The plugin's options are kept by the host
+
+The plugin SHALL keep its options through the host, under its own name,
+so that they live in the application's configuration file and no other
+plugin can reach them.
+
+An option that has not been set SHALL have the default the reference
+plugin uses, and the plugin SHALL NOT write an option it was not
+asked to change.
+
+#### Scenario: An option is kept
+
+- **WHEN** the plugin writes an option and reads it back
+- **THEN** it is given the value it wrote
+
+#### Scenario: An option that was never set
+
+- **WHEN** the plugin reads an option that was not set
+- **THEN** it is given the default
+
+#### Scenario: Another plugin's options
+
+- **WHEN** the plugin asks for an option under another plugin's name
+- **THEN** the host reports that it is not set
+
+### Requirement: The plugin offers the options that decide how it answers
+
+The plugin SHALL offer the user the options that decide how it answers:
+the port it listens on, whether it matches the scheme of the URL it is
+asked for, whether it answers with the entries that match the URL best
+or with all of them, and whether it sorts the entries it answers with
+by the user name or by the title.
+
+#### Scenario: The port is chosen
+
+- **WHEN** the user chooses the port the plugin listens on
+- **THEN** the plugin listens on that port
+
+#### Scenario: The schemes are matched
+
+- **WHEN** the option that matches schemes is on
+- **THEN** the plugin answers only with the entries whose scheme is the
+  scheme of the URL it was asked for
+
+#### Scenario: The best matches only
+
+- **WHEN** the option that answers with the best matches only is on
+- **THEN** the plugin answers with the entries that match the URL best,
+  and not with the others that match it
+
+### Requirement: The plugin offers the options that decide what it allows
+
+The plugin SHALL offer the user the options that decide what it allows:
+whether it always allows access to an entry, whether it always allows
+an entry's password to be replaced, and whether it tells the user when
+it has handed a credential over.
+
+#### Scenario: Access is always allowed
+
+- **WHEN** the option that always allows access is on
+- **THEN** the plugin hands an entry over without asking the user
+
+#### Scenario: The user is told
+
+- **WHEN** the option that tells the user is on
+- **THEN** the plugin tells the user when it has handed a credential
+  over
+
+### Requirement: The plugin does not offer the options the interface cannot carry
+
+The plugin SHALL NOT offer the options the reference plugin offers that
+the interface cannot carry: asking the application to unlock the
+database, searching every open database, hiding the entries that have
+expired, and answering with the entries' own fields.
+
+#### Scenario: The options that are not offered
+
+- **WHEN** the user looks at the plugin's options
+- **THEN** the plugin offers none of the options the interface cannot
+  carry
+
+### Requirement: The plugin keeps the keys it shares with clients
+
+The plugin SHALL keep the key it shares with each client in the open
+database, in an entry of its own, one protected field per key, named by
+the label the user gave the key.
+
+The plugin SHALL keep the key in the database that is open, so that a
+key shared with a client against one database is not found against
+another. The plugin SHALL be able to find the key again by its label,
+and SHALL be able to remove every key it keeps.
+
+#### Scenario: A key is kept and found again
+
+- **WHEN** a client associates and the user names the key
+- **THEN** the plugin keeps the key in the open database under that
+  name, and finds it again on the next request that names it
+
+#### Scenario: The key is not found in another database
+
+- **WHEN** a client sends a request naming a key, and another database
+  is open
+- **THEN** the plugin does not find the key, and answers that it failed
+
+#### Scenario: Every key is removed
+
+- **WHEN** the user asks the plugin to remove every key it keeps
+- **THEN** the plugin removes them from the open database
+
+### Requirement: The plugin knows which database it is serving
+
+The plugin SHALL know the identity of the database that is open, so
+that it can keep its state apart per database, and SHALL answer every
+request with that identity.
+
+The identity SHALL be the same for as long as the same database is
+open, and SHALL differ when another database is open.
+
+#### Scenario: The plugin answers with the identity
+
+- **WHEN** the plugin answers a request
+- **THEN** the answer carries the identity of the database that is
+  open
+
+#### Scenario: The database changes
+
+- **WHEN** the plugin answers a request with one database open, and
+  again with another open
+- **THEN** the two answers carry different identities
