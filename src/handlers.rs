@@ -206,7 +206,11 @@ fn associate(context: &Context, request: &Request, response: &mut Response) {
             .with_text(&format!(
                 "A key named \"{name}\" is already there. Replace it?"
             ))
-            .with_field(Field::new("Replace:", FieldKind::Check, "false"));
+            // The question carries "yes" by default: the reference
+            // asks the same question with a box whose default button
+            // is Yes, and the user who answers it with the button
+            // that says OK replaces the key.
+            .with_field(Field::new("Replace:", FieldKind::Check, "true"));
         let Some(answer) = context.user.ask(&question) else {
             response.error = Some("the key was not replaced".into());
             return;
@@ -420,7 +424,11 @@ fn update_an_entry(
             .with_text(&format!(
                 "Do you want to update the information in {host} - {login}?"
             ))
-            .with_field(Field::new("Update:", FieldKind::Check, "false"));
+            // The question carries "yes" by default: the reference
+            // asks the same question with a box whose default button
+            // is Yes, and the user who answers it with the button
+            // that says OK writes the password.
+            .with_field(Field::new("Update:", FieldKind::Check, "true"));
         let Some(answer) = context.user.ask(&question) else {
             response.error = Some("the password was not replaced".into());
             return;

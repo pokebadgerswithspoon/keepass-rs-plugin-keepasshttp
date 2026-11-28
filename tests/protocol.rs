@@ -143,6 +143,21 @@ fn read(response: &Response, key: &[u8], field: &str) -> String {
 /// The name the user gives the key.
 const NAME: &str = "PHP";
 
+/// The answer the question the plugin asked carries by default.
+///
+/// The plugin's questions are drawn with the answer they carry, and
+/// the user who answers with the button that says OK gives that
+/// answer.
+fn the_default_answer(user: &StubUser, field: &str) -> Option<String> {
+    let asked = user.asked();
+    let question = asked.last().expect("the question the plugin asked");
+    question
+        .fields
+        .iter()
+        .find(|f| f.label == field)
+        .map(|f| f.value.clone())
+}
+
 #[test]
 fn a_client_associates_and_the_key_is_kept() {
     let database = Arc::new(MapDatabase::new());
@@ -167,11 +182,16 @@ fn a_client_associates_and_the_key_is_kept() {
 #[test]
 fn a_client_that_associates_twice_is_asked_whether_the_key_may_be_replaced() {
     let database = Arc::new(MapDatabase::new());
+    // The name is the same both times round, so that the second
+    // association finds the name taken, and the answer the stub gives
+    // the question about replacing it is the answer it carries by
+    // default.
     let user = Arc::new(StubUser::answering_in_order(vec![
+        Answer::accepted(vec![NAME.to_string()]),
         Answer::accepted(vec![NAME.to_string()]),
         Answer::accepted(vec!["true".to_string()]),
     ]));
-    let context = context(database.clone(), user);
+    let context = context(database.clone(), user.clone());
 
     let client = Client::new("PHP");
     let response = answer(&context, &client.offer(&client.key));
@@ -185,6 +205,87 @@ fn a_client_that_associates_twice_is_asked_whether_the_key_may_be_replaced() {
     assert!(
         response.success,
         "the association must succeed: {response:?}"
+    );
+
+    // The question carries "yes" by default: the user who answers it
+    // with the button that says OK replaces the key, the way the
+    // reference's own question does.
+    assert_eq!(
+        the_default_answer(&user, "Replace:").as_deref(),
+        Some("true"),
+        "the question must carry the answer the reference carries"
+    );
+}
+
+/// The question about a password that differs carries "yes" by
+/// default.
+#[test]
+fn the_question_about_a_password_that_differs_defaults_to_writing_it() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("GitHub", "https://github.invalid");
+    let user = Arc::new(StubUser::answering_in_order(vec![
+        Answer::accepted(vec![NAME.to_string()]),
+        Answer::accepted(vec!["true".to_string()]),
+    ]));
+    let context = context(database.clone(), user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::SetLogin,
+        &[
+            ("Url", "https://github.invalid/"),
+            ("Login", "alice"),
+            ("Password", "hunter2"),
+            ("Uuid", &uuid.to_string()),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert!(
+        response.success,
+        "the password must be written: {response:?}"
+    );
+
+    assert_eq!(
+        the_default_answer(&user, "Update:").as_deref(),
+        Some("true"),
+        "the question must carry the answer the reference carries"
+    );
+}
+
+/// The question about remembering the decision carries "no" by
+/// default: that is the answer that keeps the plugin from handing a
+/// credential over again without asking.
+#[test]
+fn the_question_about_remembering_the_decision_defaults_to_not_remembering_it() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("GitHub", "https://github.invalid");
+    let user = allowing();
+    let context = context(database, user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    assert_eq!(
+        the_default_answer(&user, "Remember:").as_deref(),
+        Some("false"),
+        "the question must carry the answer the reference carries"
     );
 }
 
