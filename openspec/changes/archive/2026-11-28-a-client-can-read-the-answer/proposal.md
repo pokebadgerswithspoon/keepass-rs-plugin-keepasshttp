@@ -12,20 +12,14 @@ answer's nonce *after* it had encrypted the fields, so the fields were
 encrypted under the *request's* nonce while the answer named another
 one. Every client decrypted garbage, and the extensions that speak the
 protocol — KeePassHelper and KeePassHttp-Connector — threw the garbage
-away instead of showing it to the user.
+away instead of showing it.
 
-Two smaller things stood in the way as well.
-
-The `set-login` answer carried no verifier at all, so a client could
-not tell that the answer came from the plugin that holds its key. The
-reference puts a verifier in every answer that reports the request was
-carried out.
-
-The plugin answered with the status 200 when no database was open, so a
-client could not tell a closed database from a server that is not
-there. The reference answers 503 when the database is closed, and the
-extensions read that status as "the database is not open" and say so
-to the user.
+Two smaller things stood in the way as well. The `set-login` answer
+carried no verifier, so a client could not tell that the answer came
+from the plugin that holds its key. And the plugin answered with the
+status 200 when no database was open, so a client could not tell a
+closed database from a server that is not there: the reference answers
+503, and the extensions read that status as "the database is not open".
 
 ## What Changes
 
