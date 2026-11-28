@@ -48,6 +48,10 @@ happens.
   client's key and a client's password, and what the question's
   default answer is.
 
+The specification gains one requirement about the two questions'
+default answers; the requirements that describe the questions
+themselves stay as they are.
+
 ## Impact
 
 - **Two questions change their default.** The fields the plugin asks
