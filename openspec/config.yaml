@@ -4,29 +4,61 @@ schema: spec-driven
 # Add only constraints that should guide OpenSpec artifacts and workflows.
 # Include constraints an agent cannot infer by reading the code.
 # Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+context: |
+  A keepass-rs plugin that serves the KeePassHTTP protocol. GPL-3.0-or-later.
+  The plugin is a port of pfn's C# KeePassHttp plugin, which is checked out
+  read-only at ../keepass2-plugin-keepasshttp and is the authority on the
+  protocol: read KeePassHttp/Protocol.cs for the wire format and
+  KeePassHttp/Handlers.cs for what each request does. Where the original's
+  behaviour is deliberate, keep it and say why in a comment; where it is an
+  artefact of WinForms or of KeePass's plugin host, leave it behind. Do not
+  copy it verbatim: the code should read like Rust written for this
+  interface.
+
+  The plugin does not change the interface. It depends on
+  keepass-plugin-api, which is not published to crates.io: a path dependency
+  while it is developed against a checkout, a git dependency pinned to a tag
+  in a release. A capability the plugin needs and the interface does not have
+  is added to keepass-rs, in an OpenSpec change there, by claiming one of the
+  reserved slots in the host's table.
+
+  The plugin runs in the application's process. A secret is never printed,
+  logged, or put in an error message; a secret is cleared when it is done
+  with; the database is queried through the interface, never passed.
+
+  Testing: the tests cover the protocol against the plugin's own doubles, and
+  nothing in the suite needs a database, a display, or a network. The
+  doubles are the map for the database, the map for the settings, and the
+  stub for the user; they live in the library so that the tests and the
+  plugin share them.
+
+  Conventions: thiserror for errors, anyhow at the binary boundary, errors
+  that name what went wrong and carry no secret, documentation comments that
+  say why, deny(unsafe_code) in this crate, edition 2021, stable toolchain,
+  fmt and clippy clean.
 
 # Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  proposal:
+    - State what is out of scope explicitly.
+    - Name the parts of the protocol the change touches.
+  design:
+    - Say what the reference does, and where the plugin differs and why.
+    - Call out the secret-handling impact.
+  tasks:
+    - Break into chunks of at most 2 hours.
+    - Include a verification step per task.
+  specs:
+    - Use RFC 2119 keywords (MUST/SHOULD/MAY) for requirements.
+    - Keep a requirement's description under 500 characters.
+    - Add a requirement for a new concern; never trim a requirement that is
+      already in the specification.
 
 # Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+operations:
+  apply:
+    guidance:
+      - Keep test summaries concise
+  archive:
+    guidance:
+      - Summarize the archive outcome before finishing

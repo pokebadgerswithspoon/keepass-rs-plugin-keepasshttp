@@ -1,0 +1,79 @@
+name: PR
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push supersedes the run before it: one pull request, one live
+# run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  OPENSPEC_VERSION: 1.15.0
+
+jobs:
+  check:
+    name: The checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+        with:
+          path: keepass-rs-plugin-keepasshttp
+
+      - name: Check out the application
+        # The plugin depends on the interface by path, so the
+        # application has to be beside it.
+        uses: actions/checkout@v4
+        with:
+          repository: pokebadgerswithspoon/keepass-rs
+          path: keepass-rs
+
+      - name: Cache the cargo downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: The toolchain
+        run: |
+          set -euo pipefail
+          cargo fmt --version
+          cargo clippy --version
+
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: The openspec command
+        run: npm install --global "@fission-ai/openspec@${OPENSPEC_VERSION}"
+
+      - name: The formatting check
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: cargo fmt --check
+
+      - name: The lint check
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: cargo clippy --all-targets
+
+      - name: The test suite
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: cargo test
+
+      - name: The specification validation
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: openspec validate --strict --specs
+
+      - name: The build
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: cargo build --release --locked

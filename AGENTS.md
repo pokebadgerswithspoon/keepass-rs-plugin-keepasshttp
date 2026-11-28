@@ -39,7 +39,7 @@ Three rules follow, and they are not negotiable:
 
 ## The interface's version
 
-The interface version is **6**, and it is **frozen**:
+The interface version is **7**, and it is **frozen**:
 
 - the *shape* of every table that crosses the boundary is fixed — the
   size, the offsets, the order of the fields;
@@ -51,17 +51,19 @@ The interface version is **6**, and it is **frozen**:
   freeze — but it **loads** a plugin built against a *later* version, and
   that plugin simply finds the capabilities it wants absent.
 
-So a plugin built against version 6 keeps working when the interface
+So a plugin built against version 7 keeps working when the interface
 grows. That is the promise the interface makes, and it is why the plugin
 does not have to be rebuilt for every new feature of the application.
 
 ### Adding a capability
 
-A capability the plugin needs and the interface does not have — the
-database's identity, a notification — is **not** added here. It is added
-to keepass-rs, in an OpenSpec change, by claiming one of the reserved
-slots in the host's table. The shape does not change, the version goes
-up, and every existing plugin keeps working.
+A capability the plugin needs and the interface does not have is **not**
+added here. It is added to keepass-rs, in an OpenSpec change, by claiming
+one of the reserved slots in the host's table. The shape does not change,
+the version goes up, and every existing plugin keeps working.
+
+The database's identity and a notification are two capabilities the
+interface grew that way, and the plugin uses both.
 
 Until then, work around the gap and say so in a comment. Do not fork the
 interface, and do not reach around it.
@@ -82,8 +84,8 @@ keepass-plugin-api = { git = "https://github.com/pokebadgerswithspoon/keepass-rs
 ```
 
 `keepass_plugin_api::ABI_VERSION` is the version the crate speaks. A
-plugin built against a crate whose version is 6 or later works with every
-application from version 6 on.
+plugin built against a crate whose version is 7 or later works with every
+application from version 7 on.
 
 ## Writing the plugin
 
@@ -137,9 +139,20 @@ and the answer comes back through the plugin's own table, on the
 application's thread. A handler that needs the user's answer blocks on a
 channel; it does not spin the application's loop.
 
+**A question asked on the application's thread is not waited for.** A
+plugin's own menu item must not block the window's thread while it waits
+for the user: the window would not answer, and the application would not
+close. A plugin that asks a question from a request it is serving waits
+on its own thread, and the window answers on its own thread — the two
+are different threads, and neither waits for the other.
+
 **A write goes through the application.** `entry_set_field` and
-`create_entry` are applied on the application's thread and mark the
-database as changed. The file is not written until the user saves it.
+`create_entry` are carried out on the thread that asked for them, under
+the model's lock, and they mark the database as changed. The window's
+thread is not waited for: a plugin's thread that waits for the window's
+thread cannot be stopped when the plugin is unloaded, and the unload
+happens on the window's thread. The file is not written until the user
+saves it.
 
 ## Conventions
 
