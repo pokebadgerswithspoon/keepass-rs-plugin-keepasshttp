@@ -164,10 +164,6 @@ The plugins in /home/you/.local/share/keepass-rs/plugins:
 The plugin listens on `http://localhost:19455/` by default — the port the
 original uses, so that existing clients work without configuration.
 
-The browser extensions that speak this protocol are
-[PassIFox](https://github.com/pfn/passifox) and
-[chromeIPass](https://github.com/pfn/chromeipass).
-
 The exchange has two phases.
 
 **Associating** — the client asks for permission and the server answers
@@ -196,6 +192,30 @@ server -> client   {"RequestType":"get-logins","Success":true,"Count":1,
 The `Nonce` is the AES IV, and the `Verifier` is the nonce encrypted with
 the key — it proves to the client that the server holds the key it
 thinks it does.
+
+### In a browser
+
+The extensions that speak this protocol are
+[KeePassHelper](https://github.com/KeePassX-reboot/keepasshelper) for
+Chrome and
+[KeePassHttp-Connector](https://github.com/brandonschadt/keepasshttp-connector)
+for Firefox. Both of them work against this plugin.
+
+The database has to be open: a request that arrives when there is none
+is answered with the status 503, and the extensions read that as "the
+database is not open" and say so.
+
+The first time a client asks, the plugin asks the user to name the key
+it offers, and keeps the key in the open database. The client keeps
+the name and the key on its own side, and the plugin keeps them in the
+database — **so the database has to be saved**, or the key is lost when
+the application closes and the client has to associate again. The keys
+are per database: a client that associated against one database finds
+nothing in another, because the hash it remembers is the identity of
+the database it associated against.
+
+Every request that hands a credential over asks the user first, and the
+answer is kept on the entry itself when the user says to remember it.
 
 ---
 
