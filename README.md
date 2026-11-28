@@ -196,9 +196,9 @@ thinks it does.
 ### In a browser
 
 The extensions that speak this protocol are
-[KeePassHelper](https://github.com/KeePassX-reboot/keepasshelper) for
-Chrome and
-[KeePassHttp-Connector](https://github.com/brandonschadt/keepasshttp-connector)
+[KeePassHelper](https://webextension.org/listing/keepass-helper.html)
+for Chrome and
+[KeePassHttp-Connector](https://addons.mozilla.org/firefox/addon/keepasshttp-connector/)
 for Firefox. Both of them work against this plugin.
 
 The database has to be open: a request that arrives when there is none
