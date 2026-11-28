@@ -159,6 +159,12 @@ fn the_database_reaches_each_of_the_calls() {
         "the identity must reach the host"
     );
 
+    // Whether a database is open.
+    assert!(
+        database.is_open(),
+        "the answer must reach the host: the host has a database open"
+    );
+
     // The search.
     let found = database.search("example.com", false);
     assert_eq!(found.len(), 1, "the search must reach the host");
@@ -193,6 +199,7 @@ fn the_database_reaches_each_of_the_calls() {
 
     let calls = host.calls();
     for call in [
+        "database_is_open",
         "database_identity",
         "search example.com false",
         "entry_set_field",

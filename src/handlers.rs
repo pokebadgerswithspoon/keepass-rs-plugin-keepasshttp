@@ -63,6 +63,15 @@ pub fn answer(context: &Context, request: &Request) -> Response {
         ..Response::default()
     };
 
+    // There is no database to serve. The reference answers 503, and
+    // the clients that speak the protocol read that status as "the
+    // database is not open" and tell the user so.
+    if !context.database.is_open() {
+        response.status = 503;
+        response.error = Some("the database is not open".into());
+        return response;
+    }
+
     let Some(kind) = request.kind else {
         response.error = Some("the request names no type".into());
         return response;
@@ -129,11 +138,19 @@ fn encrypted(key: &Secret, nonce: &str, value: &str) -> String {
     }
 }
 
-/// Give the answer a nonce of its own, and the verifier for it.
-fn seal(key: &Secret, response: &mut Response) {
+/// The nonce the answer is encrypted under, and the verifier for it.
+///
+/// The answer has a nonce of its own: the client reads it from the
+/// answer and decrypts the answer's fields with it. The nonce is made
+/// before those fields are encrypted, so that the two agree.
+///
+/// The nonce is given back, because the fields the answer carries are
+/// encrypted under it.
+fn seal(key: &Secret, response: &mut Response) -> String {
     let nonce = crypto::new_nonce();
     response.verifier = crypto::make_verifier(key.expose(), &nonce).ok();
-    response.nonce = Some(nonce);
+    response.nonce = Some(nonce.clone());
+    nonce
 }
 
 /// The client asks whether the key it holds is one the plugin knows.
@@ -227,24 +244,30 @@ fn ask_for_a_name(context: &Context) -> Option<String> {
 
 /// The client asks for the entries a URL matches.
 fn get_logins(context: &Context, request: &Request, response: &mut Response) {
-    let Some((key, nonce)) = the_key(context, request) else {
+    let Some((key, request_nonce)) = the_key(context, request) else {
         response.error = Some("the request does not verify".into());
         return;
     };
     let Some(url) = request
         .url
         .as_deref()
-        .and_then(|url| decrypted(&key, &nonce, url))
+        .and_then(|url| decrypted(&key, &request_nonce, url))
     else {
         response.error = Some("the request carries no URL".into());
         return;
     };
 
-    let entries = the_entries(context, request, &key, &nonce, &url);
+    let entries = the_entries(context, request, &key, &request_nonce, &url);
     if !entries.is_empty() {
         // The user is told that a credential has left the database.
         notify_of_handover(context, request, &database::host_of(&url), &entries);
     }
+
+    // The nonce the answer is encrypted under is made before the
+    // entries are encrypted: the client decrypts them with the nonce
+    // the answer names.
+    let nonce = seal(&key, response);
+
     let mut carried = Vec::with_capacity(entries.len());
     for uuid in &entries {
         let title = the_field(context, uuid, "Title");
@@ -262,7 +285,6 @@ fn get_logins(context: &Context, request: &Request, response: &mut Response) {
     response.count = Some(entries.len());
     response.success = true;
     response.id = request.id.clone();
-    seal(&key, response);
 }
 
 /// The client asks how many entries a URL matches.
@@ -291,12 +313,18 @@ fn get_logins_count(context: &Context, request: &Request, response: &mut Respons
 
 /// The client asks for every entry that looks like a URL.
 fn get_all_logins(context: &Context, request: &Request, response: &mut Response) {
-    let Some((key, nonce)) = the_key(context, request) else {
+    let Some((key, _)) = the_key(context, request) else {
         response.error = Some("the request does not verify".into());
         return;
     };
 
     let found = context.database.search(LOOKS_LIKE_A_URL, true);
+
+    // The nonce the answer is encrypted under is made before the
+    // entries are encrypted: the client decrypts them with the nonce
+    // the answer names.
+    let nonce = seal(&key, response);
+
     let mut carried = Vec::with_capacity(found.len());
     for uuid in &found {
         let title = the_field(context, uuid, "Title");
@@ -313,7 +341,6 @@ fn get_all_logins(context: &Context, request: &Request, response: &mut Response)
     response.entries = Some(carried);
     response.success = true;
     response.id = request.id.clone();
-    seal(&key, response);
 }
 
 /// The client asks for a password to be written.
@@ -360,6 +387,12 @@ fn set_login(context: &Context, request: &Request, response: &mut Response) {
     match entry {
         Some(uuid) => update_an_entry(context, &url, &uuid, &login, &password, response),
         None => create_an_entry(context, &url, &login, &password, realm, response),
+    }
+
+    // The answer carries a verifier, so that the client can tell that
+    // it came from the plugin that holds its key.
+    if response.success {
+        seal(&key, response);
     }
 }
 
@@ -452,13 +485,19 @@ fn create_an_entry(
 
 /// The client asks for a password to be generated.
 fn generate_password(context: &Context, request: &Request, response: &mut Response) {
-    let Some((key, nonce)) = the_key(context, request) else {
+    let Some((key, _)) = the_key(context, request) else {
         response.error = Some("the request does not verify".into());
         return;
     };
 
     let (password, bits) = generate();
     let name = RequestType::GeneratePassword.name();
+
+    // The nonce the answer is encrypted under is made before the
+    // entry is encrypted: the client decrypts it with the nonce the
+    // answer names.
+    let nonce = seal(&key, response);
+
     let entry = ResponseEntry {
         name: encrypted(&key, &nonce, name),
         login: encrypted(&key, &nonce, &bits.to_string()),
@@ -469,7 +508,6 @@ fn generate_password(context: &Context, request: &Request, response: &mut Respon
     response.entries = Some(vec![entry]);
     response.success = true;
     response.id = request.id.clone();
-    seal(&key, response);
 }
 
 /// A password of the plugin's own, and the number of bits it is worth.

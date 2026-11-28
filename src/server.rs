@@ -244,10 +244,21 @@ fn wants_to_keep_alive(headers: &[httparse::Header<'_>]) -> bool {
 }
 
 /// Write the answer.
+///
+/// The status the answer names is the status the answer is sent with:
+/// the protocol has no member for it, and a client reads it in the
+/// status line.
 fn write_an_answer(writer: &mut TcpStream, response: &Response) {
     let body = serde_json::to_vec(&response.to_json()).unwrap_or_default();
+    let reason = match response.status {
+        200 => "OK",
+        503 => "Service Unavailable",
+        _ => "OK",
+    };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        response.status,
+        reason,
         body.len()
     );
     if writer.write_all(head.as_bytes()).is_err() {

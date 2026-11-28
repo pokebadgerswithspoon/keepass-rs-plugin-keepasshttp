@@ -120,6 +120,26 @@ fn refusing() -> Arc<StubUser> {
     ]))
 }
 
+/// The text the answer carries, decrypted the way a client decrypts it.
+///
+/// The client reads the nonce from the answer and decrypts the fields
+/// with it: the answer's own nonce, and not the request's.
+fn read(response: &Response, key: &[u8], field: &str) -> String {
+    let nonce = response.nonce.as_ref().expect("the answer carries a nonce");
+    let iv = crypto::from_base64(nonce).expect("the nonce is base64");
+    let answer = response.to_json();
+    let encrypted = answer
+        .get("Entries")
+        .and_then(Value::as_array)
+        .and_then(|entries| entries.first())
+        .and_then(|entry| entry.get(field))
+        .and_then(Value::as_str)
+        .expect("the entry carries the field");
+    let bytes = crypto::from_base64(encrypted).expect("the field is base64");
+    let plain = crypto::decrypt(key, &iv, &bytes).expect("the field is decrypted");
+    String::from_utf8(plain).expect("the field is text")
+}
+
 /// The name the user gives the key.
 const NAME: &str = "PHP";
 
@@ -780,5 +800,104 @@ fn the_plugins_group_is_created_when_an_entry_is_created() {
     assert!(
         database.create_entry(handlers::GROUP, entry).is_ok(),
         "the group of the plugin's own must be there"
+    );
+}
+
+/// The client reads the answer with the nonce the answer names.
+#[test]
+fn a_client_can_read_the_entries_the_answer_carries() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("GitHub", "https://github.invalid");
+    database
+        .set_field(&uuid, "UserName", "lauri")
+        .expect("the user name is written");
+    database
+        .set_field(&uuid, "Password", "secret")
+        .expect("the password is written");
+    let user = allowing();
+    let context = context(database, user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    // The client reads the nonce from the answer and decrypts the
+    // fields with it.
+    assert_eq!(read(&response, &client.key, "Name"), "GitHub");
+    assert_eq!(read(&response, &client.key, "Login"), "lauri");
+    assert_eq!(read(&response, &client.key, "Password"), "secret");
+}
+
+/// Every answer that reports the request was carried out carries a
+/// verifier.
+#[test]
+fn the_answer_to_a_save_carries_a_verifier() {
+    let database = Arc::new(MapDatabase::new());
+    let user = allowing();
+    let context = context(database, user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::SetLogin,
+        &[
+            ("Url", "https://example.invalid/"),
+            ("Login", "bob"),
+            ("Password", "secret"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the entry must be created: {response:?}");
+
+    // The verifier is the answer's nonce encrypted with the client's
+    // key: it is what tells the client that the answer came from the
+    // plugin that holds its key.
+    let nonce = response.nonce.as_ref().expect("the answer carries a nonce");
+    let verifier = response
+        .verifier
+        .as_ref()
+        .expect("the answer carries a verifier");
+    assert!(
+        crypto::verifies(&client.key, nonce, verifier),
+        "the verifier must prove that the plugin holds the key"
+    );
+}
+
+/// A request that arrives when no database is open is answered with
+/// the status the clients read as "the database is not open".
+#[test]
+fn a_request_with_no_database_open_is_answered_with_503() {
+    let database = Arc::new(MapDatabase::closed());
+    let user = allowing();
+    let context = context(database, user);
+
+    let response = answer(&context, r#"{"RequestType":"test-associate"}"#);
+    assert_eq!(
+        response.status, 503,
+        "the answer must say that the database is closed"
+    );
+    assert_eq!(
+        response.error.as_deref(),
+        Some("the database is not open"),
+        "the answer says why"
+    );
+    assert!(
+        response.hash.is_empty(),
+        "the answer carries the identity of no database"
     );
 }

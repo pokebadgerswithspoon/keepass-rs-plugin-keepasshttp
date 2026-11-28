@@ -27,6 +27,10 @@ impl HostDatabase {
 }
 
 impl Database for HostDatabase {
+    fn is_open(&self) -> bool {
+        self.api.api().database_is_open()
+    }
+
     fn identity(&self) -> Option<String> {
         self.api.api().database_identity()
     }

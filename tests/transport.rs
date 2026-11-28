@@ -83,6 +83,28 @@ fn the_server_answers_with_json() {
     );
 }
 
+/// A request that arrives when no database is open is answered with
+/// the status the clients read as "the database is not open".
+#[test]
+fn the_status_line_says_that_the_database_is_closed() {
+    let context = Arc::new(Context {
+        database: Arc::new(keepass_rs_plugin_keepasshttp::database::MapDatabase::closed()),
+        user: Arc::new(StubUser::refusing()),
+        options: Arc::new(std::sync::RwLock::new(Options::default())),
+    });
+    let server = Server::start(context, 0).expect("the server starts");
+    let answer = ask(&server, &request(r#"{"RequestType":"test-associate"}"#));
+
+    assert!(
+        answer.starts_with("HTTP/1.1 503"),
+        "the answer must say that the database is closed: {answer}"
+    );
+    assert!(
+        answer.contains("the database is not open"),
+        "the answer must say why: {answer}"
+    );
+}
+
 #[test]
 fn two_connections_are_answered_at_once() {
     let server = Arc::new(Server::start(context(), 0).expect("the server starts"));

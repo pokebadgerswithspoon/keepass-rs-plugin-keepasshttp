@@ -72,6 +72,12 @@ pub enum Error {
 /// The trait is the plugin's own seam to the host's table. It is
 /// kept in step with the interface, and the mapping is one module.
 pub trait Database: Send + Sync {
+    /// Whether a database is open.
+    ///
+    /// The plugin serves the database that is open, and says so to a
+    /// client that asks while there is none.
+    fn is_open(&self) -> bool;
+
     /// The identity of the open database.
     fn identity(&self) -> Option<String>;
 
@@ -109,6 +115,8 @@ pub struct MapDatabase {
     groups: Mutex<BTreeSet<String>>,
     /// The identity of the database.
     identity: Mutex<Option<String>>,
+    /// Whether a database is open.
+    open: Mutex<bool>,
     /// The notifications that were made.
     notifications: Mutex<Vec<(String, String)>>,
 }
@@ -140,6 +148,7 @@ impl Default for MapDatabase {
             entries: Mutex::new(BTreeMap::new()),
             groups: Mutex::new(groups),
             identity: Mutex::new(None),
+            open: Mutex::new(true),
             notifications: Mutex::new(Vec::new()),
         }
     }
@@ -149,6 +158,16 @@ impl MapDatabase {
     /// The database of the map.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A map with no database in it.
+    ///
+    /// The map is what the plugin serves, and there is a time when
+    /// there is none: the application has no database open.
+    pub fn closed() -> Self {
+        let database = Self::new();
+        *database.open.lock().expect("the open") = false;
+        database
     }
 
     /// Give the database an identity.
@@ -195,6 +214,10 @@ impl MapDatabase {
 }
 
 impl Database for MapDatabase {
+    fn is_open(&self) -> bool {
+        *self.open.lock().expect("the open")
+    }
+
     fn identity(&self) -> Option<String> {
         self.identity.lock().expect("the identity").clone()
     }

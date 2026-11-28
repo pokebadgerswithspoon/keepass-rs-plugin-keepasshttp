@@ -131,8 +131,13 @@ impl Request {
 }
 
 /// An answer the plugin sends.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
+    /// The status the answer is sent with.
+    ///
+    /// The protocol has no member for it: the status is the HTTP
+    /// answer's, and a client reads it there.
+    pub status: u16,
     /// The type of the request the answer is for.
     pub kind: Option<RequestType>,
     /// Whether the request was carried out.
@@ -153,6 +158,24 @@ pub struct Response {
     pub nonce: Option<String>,
     /// The verifier: the nonce encrypted with the key.
     pub verifier: Option<String>,
+}
+
+impl Default for Response {
+    fn default() -> Self {
+        Self {
+            status: 200,
+            kind: None,
+            success: false,
+            id: None,
+            error: None,
+            count: None,
+            version: String::new(),
+            hash: String::new(),
+            entries: None,
+            nonce: None,
+            verifier: None,
+        }
+    }
 }
 
 impl Response {
