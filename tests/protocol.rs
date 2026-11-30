@@ -75,10 +75,15 @@ impl Client {
 
 /// The plugin's own state, over the map and the stub.
 fn context(database: Arc<MapDatabase>, user: Arc<StubUser>) -> Context {
+    context_with(database, user, Options::default())
+}
+
+/// The plugin's own state, with the options given.
+fn context_with(database: Arc<MapDatabase>, user: Arc<StubUser>, options: Options) -> Context {
     Context {
         database,
         user,
-        options: Arc::new(RwLock::new(Options::default())),
+        options: Arc::new(RwLock::new(options)),
     }
 }
 
@@ -143,6 +148,17 @@ fn read(response: &Response, key: &[u8], field: &str) -> String {
 /// The name the user gives the key.
 const NAME: &str = "PHP";
 
+/// The notifications that are about a credential being handed over.
+///
+/// The plugin also tells the user to save the database when it keeps a
+/// key, and that notification is not about a credential.
+fn handovers(notifications: &[(String, String)]) -> Vec<&(String, String)> {
+    notifications
+        .iter()
+        .filter(|(_, body)| body.contains("is receiving credentials for"))
+        .collect()
+}
+
 /// The answer the question the plugin asked carries by default.
 ///
 /// The plugin's questions are drawn with the answer they carry, and
@@ -177,6 +193,87 @@ fn a_client_associates_and_the_key_is_kept() {
     let settings = database::settings_entry(&*database).expect("the settings entry is there");
     let kept = database.field(&settings, "PHP").expect("the key is there");
     assert!(!kept.value.is_empty(), "the key is kept");
+}
+
+#[test]
+fn a_request_that_only_reads_the_keys_writes_nothing() {
+    let database = Arc::new(MapDatabase::new());
+    let user = allowing();
+    let context = context(database.clone(), user);
+
+    // A client that has not associated asks whether the key it holds
+    // is one the plugin knows.
+    let client = Client::new("PHP");
+    let body = client.request(RequestType::TestAssociate, &[]);
+    let response = answer(&context, &body);
+    assert!(!response.success, "the key must not be good");
+
+    // The database carries nothing of the plugin's own: a request
+    // that hands nothing over must not write to it.
+    let found = database.search("^KeePassHttp Settings$", true);
+    assert!(
+        found.is_empty(),
+        "the plugin must not write to the database: {found:?}"
+    );
+}
+
+#[test]
+fn the_user_is_told_to_save_the_database() {
+    let database = Arc::new(MapDatabase::new());
+    let user = allowing();
+    let context = context(database.clone(), user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    // The key is in the open database, and the file is the user's to
+    // write, so the user is told what to do and whose key it is.
+    let notifications = database.notifications();
+    assert_eq!(notifications.len(), 1, "the user must be told");
+    assert!(
+        notifications[0].1.contains("PHP"),
+        "the notification names the client: {:?}",
+        notifications[0]
+    );
+    assert!(
+        notifications[0].1.contains("Save the database"),
+        "the notification says what to do: {:?}",
+        notifications[0]
+    );
+}
+
+#[test]
+fn the_user_is_told_again_when_a_key_is_kept_again() {
+    let database = Arc::new(MapDatabase::new());
+    // The name of the key, twice, and then the answer that says the
+    // key that is there may be replaced.
+    let user = Arc::new(StubUser::answering_in_order(vec![
+        Answer::accepted(vec![NAME.to_string()]),
+        Answer::accepted(vec![NAME.to_string()]),
+        Answer::accepted(vec!["true".to_string()]),
+    ]));
+    let context = context(database.clone(), user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    // The client comes back and offers its key again.
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let notifications = database.notifications();
+    assert_eq!(notifications.len(), 2, "the user must be told again");
 }
 
 #[test]
@@ -584,6 +681,225 @@ fn the_decision_is_not_remembered_when_the_user_does_not_say_so() {
 }
 
 #[test]
+fn a_request_that_matches_several_entries_asks_once() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("GitHub", "https://github.invalid");
+    database.add("GitLab", "https://github.invalid/work");
+    database.add("Bitbucket", "https://github.invalid/old");
+
+    let user = allowing();
+    let context = context(database, user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/")],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(response.count, Some(3), "every entry must be found");
+
+    // The user was asked once — once for the name of the key, and once
+    // for the entries — and the question names all of them.
+    let asked = user.asked();
+    assert_eq!(asked.len(), 2, "the user must be asked once: {asked:?}");
+    let question = asked.last().expect("the question");
+    for title in ["GitHub", "GitLab", "Bitbucket"] {
+        assert!(
+            question.text.contains(title),
+            "the question must name {title}: {:?}",
+            question.text
+        );
+    }
+    assert_eq!(
+        question.text.lines().count(),
+        4,
+        "the entries must be named one to a line: {:?}",
+        question.text
+    );
+}
+
+#[test]
+fn the_entries_of_a_request_are_allowed_together() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("GitHub", "https://github.invalid");
+    database.add("GitLab", "https://github.invalid/work");
+    database.add("Bitbucket", "https://github.invalid/old");
+
+    let user = allowing();
+    let context = context(database, user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/")],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(response.count, Some(3), "every entry must be handed over");
+    assert_eq!(entries(&response).len(), 3, "every entry must be carried");
+}
+
+#[test]
+fn the_entries_of_a_request_are_denied_together() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("GitHub", "https://github.invalid");
+    database.add("GitLab", "https://github.invalid/work");
+    database.add("Bitbucket", "https://github.invalid/old");
+
+    let user = refusing();
+    let context = context(database, user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/")],
+    );
+    let response = answer(&context, &body);
+    assert!(
+        entries(&response).is_empty(),
+        "nothing must be handed over: {response:?}"
+    );
+}
+
+#[test]
+fn the_entries_the_user_has_already_allowed_are_not_asked_about() {
+    let database = Arc::new(MapDatabase::new());
+    let allowed = database.add("GitHub", "https://github.invalid");
+    database.add("GitLab", "https://github.invalid/work");
+    // The user has allowed the host for the first entry already.
+    database
+        .set_field(
+            &allowed,
+            "KeePassHttp Settings",
+            "{\"Allow\":[\"github.invalid\"],\"Deny\":[],\"Realm\":null}",
+        )
+        .expect("the decision is written");
+
+    let user = allowing();
+    let context = context(database, user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/")],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(
+        response.count,
+        Some(2),
+        "both entries must be handed over: {response:?}"
+    );
+
+    // The question names only the entry the user has not allowed.
+    let asked = user.asked();
+    assert_eq!(asked.len(), 2, "the user must be asked once: {asked:?}");
+    let question = asked.last().expect("the question");
+    assert!(
+        question.text.contains("GitLab"),
+        "the question must name the entry: {:?}",
+        question.text
+    );
+    assert!(
+        !question.text.contains("GitHub"),
+        "the question must not name the entry already allowed: {:?}",
+        question.text
+    );
+}
+
+#[test]
+fn the_decision_is_remembered_on_every_entry_the_question_was_about() {
+    let database = Arc::new(MapDatabase::new());
+    let first = database.add("GitHub", "https://github.invalid");
+    let second = database.add("GitLab", "https://github.invalid/work");
+    let third = database.add("Bitbucket", "https://github.invalid/old");
+
+    // The user lets the credentials through and says to remember it.
+    let user = Arc::new(StubUser::answering_in_order(vec![
+        Answer::accepted(vec![NAME.to_string()]),
+        Answer::accepted(vec!["Allow".to_string(), "true".to_string()]),
+    ]));
+    let context = context(database.clone(), user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/")],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(response.count, Some(3), "every entry must be handed over");
+
+    // Every entry the question was about carries the decision.
+    for uuid in [first, second, third] {
+        let config = database
+            .field(&uuid, "KeePassHttp Settings")
+            .expect("the decision is there");
+        assert!(
+            config.value.contains("github.invalid"),
+            "the entry must carry the host: {}",
+            config.value
+        );
+    }
+}
+
+#[test]
+fn the_count_asks_the_user_nothing() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("GitHub", "https://github.invalid");
+    database.add("GitLab", "https://github.invalid/work");
+
+    let user = allowing();
+    let context = context(database, user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLoginsCount,
+        &[("Url", "https://github.invalid/")],
+    );
+    let response = answer(&context, &body);
+
+    // The count is the number of the entries that match, and the user
+    // was not asked about them.
+    assert_eq!(response.count, Some(2), "both entries must be counted");
+    let asked = user.asked();
+    assert_eq!(asked.len(), 1, "the user must not be asked: {asked:?}");
+}
+
+#[test]
 fn a_realm_narrows_what_a_request_may_be_given() {
     let database = Arc::new(MapDatabase::new());
     let uuid = database.add("Bank", "https://bank.invalid");
@@ -650,11 +966,12 @@ fn the_user_is_told_when_a_credential_is_handed_over() {
     assert_eq!(response.count, Some(1), "the entry must be found");
 
     let notifications = database.notifications();
-    assert_eq!(notifications.len(), 1, "the user must be told");
+    let handovers = handovers(&notifications);
+    assert_eq!(handovers.len(), 1, "the user must be told");
     assert!(
-        notifications[0].1.contains("GitHub"),
+        handovers[0].1.contains("GitHub"),
         "the notification names the entry: {:?}",
-        notifications[0]
+        notifications
     );
 }
 
@@ -680,9 +997,301 @@ fn the_user_is_not_told_when_nothing_was_handed_over() {
     assert!(entries(&response).is_empty(), "nothing must be handed over");
 
     assert!(
-        database.notifications().is_empty(),
+        handovers(&database.notifications()).is_empty(),
         "the user must not be told: {:?}",
         database.notifications()
+    );
+}
+
+#[test]
+fn the_entries_are_matched_against_the_second_url() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("One", "https://example.com/one");
+    database.add("Two", "https://example.com/two");
+
+    let user = allowing();
+    let options = Options {
+        best_matches_only: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    // The request asks for the entries of one URL and carries the
+    // second URL, and the entry that matches the second URL best is
+    // the one that is handed over.
+    let body = client.request(
+        RequestType::GetLogins,
+        &[
+            ("Url", "https://example.com/one"),
+            ("SubmitUrl", "https://example.com/two"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(response.count, Some(1), "the best match is handed over");
+    assert_eq!(read(&response, &client.key, "Name"), "Two");
+
+    // And a request that carries no second URL is matched against the
+    // URL it asked for.
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://example.com/one")],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(response.count, Some(1), "the best match is handed over");
+    assert_eq!(read(&response, &client.key, "Name"), "One");
+}
+
+#[test]
+fn a_second_url_that_does_not_decrypt_is_one_that_is_not_there() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("One", "https://example.com/one");
+    database.add("Two", "https://example.com/two");
+
+    let user = allowing();
+    let options = Options {
+        best_matches_only: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    // The second URL is not encrypted with the client's key, so the
+    // plugin cannot make anything of it, and the request is answered
+    // as it would have been without one.
+    let body = a_request_with_an_unreadable_second_url(&client);
+    let response = answer(&context, &body);
+    assert_eq!(response.count, Some(1), "the best match is handed over");
+    assert_eq!(read(&response, &client.key, "Name"), "One");
+}
+
+/// A request that carries a second URL the plugin cannot read.
+///
+/// The second URL is not encrypted with the client's key, so the
+/// plugin cannot make anything of it.
+fn a_request_with_an_unreadable_second_url(client: &Client) -> String {
+    let nonce = crypto::new_nonce();
+    let iv = crypto::from_base64(&nonce).expect("the nonce is base64");
+    let verifier = crypto::make_verifier(&client.key, &nonce).expect("the verifier is made");
+    let encrypted = crypto::encrypt(&client.key, &iv, b"https://example.com/one")
+        .expect("the text is encrypted");
+
+    let mut object = Map::new();
+    object.insert("RequestType".into(), Value::String("get-logins".into()));
+    object.insert("Id".into(), Value::String(client.id.clone()));
+    object.insert("Nonce".into(), Value::String(nonce));
+    object.insert("Verifier".into(), Value::String(verifier));
+    object.insert("Url".into(), Value::String(crypto::to_base64(&encrypted)));
+    object.insert(
+        "SubmitUrl".into(),
+        Value::String(crypto::to_base64(b"https://example.com/two")),
+    );
+    serde_json::to_string(&Value::Object(object)).expect("the request is written")
+}
+
+#[test]
+fn a_denied_second_url_is_never_given() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("An Entry", "https://example.com/");
+    // The host the form is submitted to is denied.
+    database
+        .set_field(
+            &uuid,
+            "KeePassHttp Settings",
+            "{\"Allow\":[],\"Deny\":[\"other.invalid\"],\"Realm\":null}",
+        )
+        .expect("the decision is written");
+
+    let user = allowing();
+    let context = context(database, user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[
+            ("Url", "https://example.com/"),
+            ("SubmitUrl", "https://other.invalid/"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert!(
+        entries(&response).is_empty(),
+        "nothing must be handed over: {response:?}"
+    );
+}
+
+#[test]
+fn an_allowed_second_url_spares_the_user_the_question() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("An Entry", "https://example.com/");
+    // The host the form is submitted to is allowed.
+    database
+        .set_field(
+            &uuid,
+            "KeePassHttp Settings",
+            "{\"Allow\":[\"other.invalid\"],\"Deny\":[],\"Realm\":null}",
+        )
+        .expect("the decision is written");
+
+    // A user who would deny the credential, if they were asked.
+    let user = refusing();
+    let context = context(database, user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[
+            ("Url", "https://example.com/"),
+            ("SubmitUrl", "https://other.invalid/"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(
+        response.count,
+        Some(1),
+        "the entry must be handed over: {response:?}"
+    );
+
+    // And the user was not asked about it: only the name of the key
+    // was asked for.
+    let asked = user.asked();
+    assert_eq!(asked.len(), 1, "the user must not be asked: {asked:?}");
+}
+
+#[test]
+fn the_question_names_the_host_of_the_second_url() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("An Entry", "https://example.com/");
+
+    let user = allowing();
+    let context = context(database, user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[
+            ("Url", "https://example.com/"),
+            ("SubmitUrl", "https://other.invalid/"),
+        ],
+    );
+    answer(&context, &body);
+
+    // The question names the host the credentials are wanted for,
+    // which is the host the form is submitted to.
+    let asked = user.asked();
+    let question = asked.last().expect("the question");
+    assert!(
+        question.text.contains("other.invalid"),
+        "the question must name the second URL's host: {:?}",
+        question.text
+    );
+    assert!(
+        !question.text.contains("example.com"),
+        "the question must not name the host it asked about: {:?}",
+        question.text
+    );
+}
+
+#[test]
+fn a_new_entry_carries_the_host_of_the_second_url() {
+    let database = Arc::new(MapDatabase::new());
+    let user = allowing();
+    let context = context(database.clone(), user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::SetLogin,
+        &[
+            ("Url", "https://example.com/"),
+            ("SubmitUrl", "https://other.invalid/"),
+            ("Login", "alice"),
+            ("Password", "hunter2"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the save must succeed: {response:?}");
+
+    // The new entry carries the host the form is submitted to among
+    // the hosts it has allowed.
+    let created = database.search("^example.com$", true);
+    assert_eq!(created.len(), 1, "the entry must be there: {created:?}");
+    let config = database
+        .field(&created[0], "KeePassHttp Settings")
+        .expect("the entry carries its configuration");
+    assert!(
+        config.value.contains("other.invalid"),
+        "the entry must carry the host: {}",
+        config.value
+    );
+}
+
+#[test]
+fn a_new_entry_without_a_second_url_carries_no_host() {
+    let database = Arc::new(MapDatabase::new());
+    let user = allowing();
+    let context = context(database.clone(), user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::SetLogin,
+        &[
+            ("Url", "https://example.com/"),
+            ("Login", "alice"),
+            ("Password", "hunter2"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the save must succeed: {response:?}");
+
+    // The entry carries no configuration at all.
+    let created = database.search("^example.com$", true);
+    assert_eq!(created.len(), 1, "the entry must be there: {created:?}");
+    let config = database.field(&created[0], "KeePassHttp Settings");
+    assert!(
+        config.is_none(),
+        "the entry must carry no configuration: {config:?}"
     );
 }
 

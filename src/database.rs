@@ -446,9 +446,11 @@ pub fn can_be_a_key_name(name: &str) -> bool {
 ///
 /// The entry is found by its title, with an anchored search, so that
 /// a user's entry that merely mentions the title is not found.
+///
+/// The entry is made here, and this is the only path that makes it:
+/// a request that only reads the keys leaves the database alone.
 pub fn settings_entry(database: &dyn Database) -> Option<Uuid> {
-    let found = database.search(&format!("^{SETTINGS_TITLE}$"), true);
-    if let Some(uuid) = found.into_iter().next() {
+    if let Some(uuid) = find_settings_entry(database) {
         return Some(uuid);
     }
     let created = database
@@ -463,13 +465,22 @@ pub fn settings_entry(database: &dyn Database) -> Option<Uuid> {
     Some(created)
 }
 
+/// The entry the plugin keeps its keys in, when it is there.
+///
+/// Nothing is made: a request that only reads the keys must not write
+/// to the open database.
+pub fn find_settings_entry(database: &dyn Database) -> Option<Uuid> {
+    let found = database.search(&format!("^{SETTINGS_TITLE}$"), true);
+    found.into_iter().next()
+}
+
 /// The key with the name, when the plugin keeps one.
 ///
 /// The key is kept as the base64 text the client sent, the way the
 /// reference keeps it, and it is read back as the bytes the cipher
 /// wants.
 pub fn key(database: &dyn Database, name: &str) -> Option<crate::crypto::Secret> {
-    let entry = settings_entry(database)?;
+    let entry = find_settings_entry(database)?;
     let field = database.field(&entry, name)?;
     if field.value.is_empty() {
         return None;
@@ -499,7 +510,7 @@ pub fn keep_key(
 
 /// The names of the keys the plugin keeps.
 pub fn key_names(database: &dyn Database) -> Vec<String> {
-    let Some(entry) = settings_entry(database) else {
+    let Some(entry) = find_settings_entry(database) else {
         return Vec::new();
     };
     let Some(field) = database.field(&entry, KEY_NAMES) else {
@@ -516,7 +527,11 @@ pub fn key_names(database: &dyn Database) -> Vec<String> {
 
 /// Remove every key the plugin keeps.
 pub fn remove_every_key(database: &dyn Database) -> Result<(), Error> {
-    let entry = settings_entry(database).ok_or(Error::NoEntry)?;
+    // Nothing is made: a database that holds no key holds nothing to
+    // remove.
+    let Some(entry) = find_settings_entry(database) else {
+        return Ok(());
+    };
     for name in key_names(database) {
         database.set_field(&entry, &name, "")?;
     }

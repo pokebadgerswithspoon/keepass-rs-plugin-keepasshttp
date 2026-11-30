@@ -226,8 +226,28 @@ fn associate(context: &Context, request: &Request, response: &mut Response) {
         return;
     }
     response.success = true;
-    response.id = Some(name);
+    response.id = Some(name.clone());
     seal(&key, response);
+
+    // The key is in the open database, and the file is the user's to
+    // write: the client has to associate again if the database is not
+    // saved, so the user is told.
+    notify_of_a_key_to_save(context, &name);
+}
+
+/// Tell the user that the database has to be saved.
+///
+/// The key is in the open database, and the plugin cannot save it: the
+/// file is written when the user saves. The reference relies on KeePass
+/// asking to save when it closes; this application does not ask, so
+/// the plugin says so itself.
+fn notify_of_a_key_to_save(context: &Context, client: &str) {
+    let _ = context.database.notify(
+        "KeePassHTTP",
+        &format!(
+            "The key for \"{client}\" is in the open database. Save the database, or the client will have to associate again."
+        ),
+    );
 }
 
 /// Ask the user to name the key.
@@ -261,7 +281,15 @@ fn get_logins(context: &Context, request: &Request, response: &mut Response) {
         return;
     };
 
-    let entries = the_entries(context, request, &key, &request_nonce, &url);
+    let submit_url = the_submit_url(request, &key, &request_nonce);
+    let entries = the_entries(
+        context,
+        request,
+        &key,
+        &request_nonce,
+        &url,
+        submit_url.as_deref(),
+    );
     if !entries.is_empty() {
         // The user is told that a credential has left the database.
         notify_of_handover(context, request, &database::host_of(&url), &entries);
@@ -306,10 +334,18 @@ fn get_logins_count(context: &Context, request: &Request, response: &mut Respons
         return;
     };
 
-    // The count is the number of entries the client would be given,
-    // so that the count and the list agree.
-    let entries = the_entries(context, request, &key, &nonce, &url);
-    response.count = Some(entries.len());
+    // The count is the number of the entries the request would be
+    // given. The request hands nothing over, so the user is not asked
+    // about them.
+    let submit_url = the_submit_url(request, &key, &nonce);
+    response.count = Some(the_count(
+        context,
+        request,
+        &key,
+        &nonce,
+        &url,
+        submit_url.as_deref(),
+    ));
     response.success = true;
     response.id = request.id.clone();
     seal(&key, response);
@@ -390,7 +426,22 @@ fn set_login(context: &Context, request: &Request, response: &mut Response) {
 
     match entry {
         Some(uuid) => update_an_entry(context, &url, &uuid, &login, &password, response),
-        None => create_an_entry(context, &url, &login, &password, realm, response),
+        None => {
+            // The host the form is submitted to, which the new entry
+            // carries among the hosts it has allowed.
+            let submit_host = the_submit_url(request, &key, &nonce)
+                .as_deref()
+                .map(database::host_of);
+            create_an_entry(
+                context,
+                &url,
+                &login,
+                &password,
+                realm,
+                submit_host,
+                response,
+            )
+        }
     }
 
     // The answer carries a verifier, so that the client can tell that
@@ -458,6 +509,7 @@ fn create_an_entry(
     login: &str,
     password: &str,
     realm: Option<String>,
+    submit_host: Option<String>,
     response: &mut Response,
 ) {
     let host = database::host_of(url);
@@ -466,7 +518,7 @@ fn create_an_entry(
     let created = context.database.create_entry(
         GROUP,
         NewEntry {
-            title: host,
+            title: host.clone(),
             user_name: login.to_string(),
             password: password.to_string(),
             url: url.to_string(),
@@ -479,10 +531,21 @@ fn create_an_entry(
     };
 
     // The realm the request carried, so that the entry is only given
-    // to a request with the same realm.
+    // to a request with the same realm, and the host the form is
+    // submitted to, so that the entry is given to it without asking.
+    let mut config = the_config(context, uuid);
+    let mut changed = false;
     if let Some(realm) = realm {
-        let mut config = the_config(context, uuid);
         config.realm = Some(realm);
+        changed = true;
+    }
+    if let Some(submit_host) = submit_host {
+        if submit_host != host && !config.allow.iter().any(|allowed| allowed == &submit_host) {
+            config.allow.push(submit_host);
+            changed = true;
+        }
+    }
+    if changed {
         let _ = context
             .database
             .set_field(&uuid, ENTRY_CONFIG, &the_config_text(&config));
@@ -550,6 +613,53 @@ fn the_field(context: &Context, uuid: &Uuid, name: &str) -> String {
         .unwrap_or_default()
 }
 
+/// What the plugin decides about an entry before the user is asked.
+///
+/// The decision is taken for every entry first, and the entries that
+/// the user is to decide about are asked about together, in one
+/// question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// The entry may be handed over, and the user need not be asked.
+    Allowed,
+    /// The entry may not be handed over, and the user need not be
+    /// asked.
+    Refused,
+    /// The user is to decide about the entry.
+    Undecided,
+}
+
+/// An entry a request's URL matched.
+#[derive(Debug)]
+struct Found {
+    /// The entry's identifier.
+    uuid: Uuid,
+    /// The entry's title.
+    title: String,
+    /// The distance between the URL of the request and the URL of the
+    /// entry.
+    ///
+    /// The entries that match the URL best come first.
+    distance: usize,
+    /// The value the entries are ordered by.
+    sort_key: String,
+}
+
+/// The entries a request's URL matched, and what is to be done with
+/// them.
+struct Matched {
+    /// The host the request was about.
+    host: String,
+    /// The host the request's form is submitted to, when the request
+    /// carries a second URL.
+    submit_host: Option<String>,
+    /// The entries that may be handed over, and that the user need
+    /// not be asked about.
+    allowed: Vec<Found>,
+    /// The entries the user is to decide about.
+    undecided: Vec<Found>,
+}
+
 /// The entries a request's URL matches, and that the plugin may hand
 /// over.
 ///
@@ -562,12 +672,112 @@ fn the_entries(
     key: &Secret,
     nonce: &str,
     url: &str,
+    submit_url: Option<&str>,
 ) -> Vec<Uuid> {
+    let Matched {
+        host,
+        submit_host,
+        mut allowed,
+        mut undecided,
+    } = the_matched(context, request, key, nonce, url, submit_url);
+    let options = context.options();
+
+    // The question names the host the credentials are wanted for,
+    // which is the host the form is submitted to where the request
+    // carries one.
+    let asked_for = submit_host.as_deref().unwrap_or(host.as_str());
+
+    // The entries that need a decision are decided by one question,
+    // and the answer is the answer for all of them.
+    let decision = if undecided.is_empty() {
+        None
+    } else {
+        ask_for_access(context, request, asked_for, &undecided)
+    };
+    for entry in undecided.drain(..) {
+        // The user did not answer: the entry is not handed over, and
+        // nothing is remembered.
+        let Some(decision) = decision else {
+            continue;
+        };
+        if decision.remember {
+            remember(context, &entry.uuid, asked_for, decision.allowed);
+        }
+        if decision.allowed {
+            allowed.push(entry);
+        }
+    }
+
+    // The entries that match the URL best come first, and the ones
+    // that match it equally well are ordered by the user name or by
+    // the title, as the user chose.
+    allowed.sort_by(|one, two| {
+        one.distance
+            .cmp(&two.distance)
+            .then_with(|| one.sort_key.cmp(&two.sort_key))
+    });
+    if options.best_matches_only {
+        allowed = the_best_only(allowed);
+    }
+    allowed.into_iter().map(|entry| entry.uuid).collect()
+}
+
+/// The number of the entries a request would be given.
+///
+/// The request hands nothing over, so the user is not asked about the
+/// entries: the count is what the request would be given if the user
+/// allowed them all.
+fn the_count(
+    context: &Context,
+    request: &Request,
+    key: &Secret,
+    nonce: &str,
+    url: &str,
+    submit_url: Option<&str>,
+) -> usize {
+    let Matched {
+        mut allowed,
+        undecided,
+        ..
+    } = the_matched(context, request, key, nonce, url, submit_url);
+    allowed.extend(undecided);
+    if context.options().best_matches_only {
+        allowed = the_best_only(allowed);
+    }
+    allowed.len()
+}
+
+/// The entries a request's URL matches, and what is to be done with
+/// them.
+///
+/// The entries that need a decision are set aside: the question is
+/// asked about all of them at once, once the entries that need no
+/// question are known.
+fn the_matched(
+    context: &Context,
+    request: &Request,
+    key: &Secret,
+    nonce: &str,
+    url: &str,
+    submit_url: Option<&str>,
+) -> Matched {
     let host = database::host_of(url);
+    let submit_host = submit_url.map(database::host_of);
     let candidates = database::candidates(&*context.database, &host);
     let options = context.options();
 
-    let mut found: Vec<(usize, Uuid)> = Vec::new();
+    // The realm is the same for every entry, and it is read once.
+    let realm = request
+        .realm
+        .as_deref()
+        .and_then(|realm| decrypted(key, nonce, realm));
+    // The entries are matched against the URL the form is submitted
+    // to, where the request carries one: that is the URL the
+    // credentials are wanted for.
+    let lower = submit_url.unwrap_or(url).to_lowercase();
+
+    let mut allowed = Vec::new();
+    let mut undecided = Vec::new();
     for uuid in candidates {
         let title = the_field(context, &uuid, "Title");
         let entry_url = the_field(context, &uuid, "URL");
@@ -577,49 +787,46 @@ fn the_entries(
         if options.match_schemes && !the_scheme_matches(url, &title, &entry_url) {
             continue;
         }
-        let realm = request
-            .realm
-            .as_deref()
-            .and_then(|realm| decrypted(key, nonce, realm));
-        if !may_be_handed_over(context, request, &uuid, &host, realm.as_deref()) {
-            continue;
+        let entry = Found {
+            uuid,
+            distance: distance(&lower, &entry_url.to_lowercase()),
+            // The value the entries are ordered by, read once: the
+            // comparator used to read it again on every comparison.
+            sort_key: if options.sort_by_user_name {
+                the_field(context, &uuid, "UserName")
+            } else {
+                title.clone()
+            },
+            title,
+        };
+        match the_verdict(
+            context,
+            &uuid,
+            &host,
+            submit_host.as_deref(),
+            realm.as_deref(),
+        ) {
+            Verdict::Allowed => allowed.push(entry),
+            Verdict::Refused => {}
+            Verdict::Undecided => undecided.push(entry),
         }
-        let distance = distance(&url.to_lowercase(), &entry_url.to_lowercase());
-        found.push((distance, uuid));
     }
-
-    // The entries that match the URL best come first, and the ones
-    // that match it equally well are ordered by the user name or by
-    // the title, as the user chose.
-    found.sort_by(|one, two| {
-        one.0.cmp(&two.0).then_with(|| {
-            let one = the_field(
-                context,
-                &one.1,
-                if options.sort_by_user_name {
-                    "UserName"
-                } else {
-                    "Title"
-                },
-            );
-            let two = the_field(
-                context,
-                &two.1,
-                if options.sort_by_user_name {
-                    "UserName"
-                } else {
-                    "Title"
-                },
-            );
-            one.cmp(&two)
-        })
-    });
-
-    if options.best_matches_only {
-        let best = found.first().map(|(distance, _)| *distance);
-        found.retain(|(distance, _)| Some(*distance) == best);
+    Matched {
+        host,
+        submit_host,
+        allowed,
+        undecided,
     }
-    found.into_iter().map(|(_, uuid)| uuid).collect()
+}
+
+/// The entries that match the URL best.
+///
+/// The entries that match it equally well are kept: the rule keeps
+/// the best matches, not the only match.
+fn the_best_only(mut found: Vec<Found>) -> Vec<Found> {
+    let best = found.iter().map(|entry| entry.distance).min();
+    found.retain(|entry| Some(entry.distance) == best);
+    found
 }
 
 /// Whether the entry's scheme is the scheme of the URL the request
@@ -667,53 +874,69 @@ fn the_config_text(config: &EntryConfig) -> String {
     serde_json::to_string(config).unwrap_or_default()
 }
 
-/// Whether the entry may be handed to the request.
+/// The request's second URL: the URL the form is submitted to.
+///
+/// The reference calls it the submit URL. A second URL that does not
+/// decrypt is one that is not there: the request is answered as it
+/// would have been without one.
+fn the_submit_url(request: &Request, key: &Secret, nonce: &str) -> Option<String> {
+    request
+        .submit_url
+        .as_deref()
+        .and_then(|url| decrypted(key, nonce, url))
+}
+
+/// What the plugin decides about an entry before the user is asked.
 ///
 /// The realm narrows what a request may be given, and the hosts the
 /// entry has allowed and denied decide whether the user is asked.
-fn may_be_handed_over(
+///
+/// The host of the request's second URL is held against the entry as
+/// well: a host that is denied is never given, and a host that is
+/// allowed is given without asking.
+fn the_verdict(
     context: &Context,
-    request: &Request,
     uuid: &Uuid,
     host: &str,
+    submit_host: Option<&str>,
     realm: Option<&str>,
-) -> bool {
+) -> Verdict {
     let config = the_config(context, *uuid);
 
     // An entry that carries a realm is only given to a request that
     // carries the same one.
     if let Some(entry_realm) = &config.realm {
         if realm != Some(entry_realm.as_str()) {
-            return false;
+            return Verdict::Refused;
         }
     }
 
     // A host that is denied is never given.
     if config.deny.iter().any(|denied| denied == host) {
-        return false;
+        return Verdict::Refused;
+    }
+    if let Some(submit_host) = submit_host {
+        if config.deny.iter().any(|denied| denied == submit_host) {
+            return Verdict::Refused;
+        }
     }
 
     // A host that is allowed is given without asking.
     if config.allow.iter().any(|allowed| allowed == host) {
-        return true;
+        return Verdict::Allowed;
+    }
+    if let Some(submit_host) = submit_host {
+        if config.allow.iter().any(|allowed| allowed == submit_host) {
+            return Verdict::Allowed;
+        }
     }
 
     // Otherwise the user is asked.
     if context.options().always_allow_access {
-        return true;
+        return Verdict::Allowed;
     }
 
-    let entries: Vec<(String, String)> = vec![(
-        the_field(context, uuid, "Title"),
-        the_field(context, uuid, "UserName"),
-    )];
-    let Some(decision) = ask_for_access(context, request, host, &entries) else {
-        return false;
-    };
-    if decision.remember {
-        remember(context, uuid, host, decision.allowed);
-    }
-    decision.allowed
+    Verdict::Undecided
 }
 
 /// The user's decision about a credential.
@@ -727,15 +950,18 @@ struct Decision {
 
 /// Ask the user whether the credential may be handed over.
 ///
-/// The question names the client and the entries the plugin found.
+/// The question names the client and lists the entries the decision
+/// is about. It is one question for all of them: the reference's form
+/// has one Allow button and one Deny button for the whole list, and
+/// the plugin's choice is the answer for every entry it names.
 fn ask_for_access(
     context: &Context,
     request: &Request,
     host: &str,
-    entries: &[(String, String)],
+    entries: &[Found],
 ) -> Option<Decision> {
     let client = request.id.clone().unwrap_or_default();
-    let names: Vec<&str> = entries.iter().map(|(title, _)| title.as_str()).collect();
+    let names: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
     let question = Dialog::new("KeePassHTTP")
         .with_text(&format!(
             "The client \"{client}\" is asking for the credentials of {host}:\n    {}",

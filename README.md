@@ -193,6 +193,14 @@ The `Nonce` is the AES IV, and the `Verifier` is the nonce encrypted with
 the key — it proves to the client that the server holds the key it
 thinks it does.
 
+A request may carry a **second URL**, in the `SubmitUrl` field: the URL
+the form on that page is posted to. It is encrypted like the `Url`. The
+plugin uses it where the reference does — the entries are matched
+against it, so that the entry whose URL is closest to where the form
+goes is the one that is handed over; the host it names is held against
+the entry in the access control; the question names it; and an entry
+the plugin creates records it among the hosts it has allowed.
+
 ### In a browser
 
 The extensions that speak this protocol are
@@ -209,13 +217,27 @@ The first time a client asks, the plugin asks the user to name the key
 it offers, and keeps the key in the open database. The client keeps
 the name and the key on its own side, and the plugin keeps them in the
 database — **so the database has to be saved**, or the key is lost when
-the application closes and the client has to associate again. The keys
-are per database: a client that associated against one database finds
-nothing in another, because the hash it remembers is the identity of
-the database it associated against.
+the application closes and the client has to associate again. The plugin
+cannot save the database itself, so it tells the user to save it when
+it keeps a key. The keys are per database: a client that associated
+against one database finds nothing in another, because the hash it
+remembers is the identity of the database it associated against.
 
-Every request that hands a credential over asks the user first, and the
-answer is kept on the entry itself when the user says to remember it.
+The plugin writes to the database only when it has something to write.
+A request that only reads the keys — a browser asking whether the key
+it holds is one the plugin knows — leaves the database alone.
+
+Every request that hands a credential over asks the user first. The
+question names every entry the request matched that the user has not
+already allowed, and one answer covers all of them: allowing hands
+every one of them over, and denying hands none of them over. The
+answer is kept on each of those entries when the user says to remember
+it.
+
+A request that hands no credential over asks nothing. The request for
+the number of the entries a URL matches is answered with that number
+without asking the user, so a browser extension that polls it is not
+interrupted.
 
 ---
 
