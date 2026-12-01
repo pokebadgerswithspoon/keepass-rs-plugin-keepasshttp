@@ -13,7 +13,7 @@ use keepass_plugin_api::{
     NewEntry, Status,
 };
 use keepass_plugin_api::{Menu, Plugin, PluginContributions};
-use keepass_rs_plugin_keepasshttp::database::{Database, NewEntry as PluginNewEntry};
+use keepass_rs_plugin_keepasshttp::database::{write_field, Database, NewEntry as PluginNewEntry};
 use keepass_rs_plugin_keepasshttp::host::{HostDatabase, HostSettings};
 use keepass_rs_plugin_keepasshttp::settings::Settings;
 use keepass_rs_plugin_keepasshttp::KeepassHttp;
@@ -70,6 +70,19 @@ impl HostApiProvider for StubHost {
 
     fn entry_set_field(&self, uuid: &str, field: &str, value: &str) -> Result<(), Status> {
         self.record(&format!("entry_set_field {uuid} {field} {value}"));
+        Ok(())
+    }
+
+    fn entry_set_field_with_protection(
+        &self,
+        uuid: &str,
+        field: &str,
+        value: &str,
+        protected: bool,
+    ) -> Result<(), Status> {
+        self.record(&format!(
+            "entry_set_field_with_protection {uuid} {field} {value} {protected}"
+        ));
         Ok(())
     }
 
@@ -197,12 +210,18 @@ fn the_database_reaches_each_of_the_calls() {
     // The notification.
     assert!(database.notify("A title", "A body"));
 
+    // And the write that names the protection.
+    database
+        .set_field_with_protection(&uuid, "Allow", "example.com", false)
+        .expect("the write must reach the host");
+
     let calls = host.calls();
     for call in [
         "database_is_open",
         "database_identity",
         "search example.com false",
         "entry_set_field",
+        "entry_set_field_with_protection",
         "create_entry Work An Entry",
         "create_group Work/New",
         "notify A title A body",
@@ -212,6 +231,86 @@ fn the_database_reaches_each_of_the_calls() {
             "the host must have been asked for {call}: {calls:?}"
         );
     }
+}
+
+#[test]
+fn the_write_names_the_protection_when_the_host_offers_it() {
+    // The host speaks version 8 or later, and the plugin says how the
+    // value is to be held.
+    let host = Arc::new(StubHost::default());
+    let (_context, api) = the_table(host.clone());
+    let database = HostDatabase::new(Arc::new(api));
+    let uuid = Uuid::from_bytes([1u8; 16]);
+
+    assert!(
+        database.names_the_protection(),
+        "the host must offer the choice"
+    );
+
+    write_field(&database, &uuid, "Allow", "example.com", false)
+        .expect("the write must reach the host");
+
+    let calls = host.calls();
+    assert!(
+        calls.iter().any(|made| made
+            == "entry_set_field_with_protection 01010101-0101-0101-0101-010101010101 Allow example.com false"),
+        "the host must have been told how the value is to be held: {calls:?}"
+    );
+}
+
+#[test]
+fn the_write_is_made_as_it_was_when_the_host_is_too_old() {
+    // A host that is older than version 8 does not offer the choice.
+    // The value is written protected, which is what the host would
+    // have done with it anyway, and the user is told that a value
+    // they are meant to read is masked.
+    let host = Arc::new(StubHost::default());
+    let mut context = Box::new(HostContext::new(
+        host.clone(),
+        "keepasshttp",
+        "2.0.0",
+        "/tmp/keepass-rs",
+    ));
+    // The table is the interface's own, with the version given.
+    let mut table = *host_api_vtable();
+    table.abi_version = 7;
+    let handle = HostHandle {
+        state: context.as_mut() as *mut HostContext as *mut c_void,
+        vtable: host_vtable(),
+        api: &table,
+    };
+    let api = handle
+        .host()
+        .owned_api()
+        .expect("the host gives the plugin a table");
+    let database = HostDatabase::new(Arc::new(api));
+    let uuid = Uuid::from_bytes([1u8; 16]);
+
+    assert!(
+        !database.names_the_protection(),
+        "the host must not offer the choice"
+    );
+
+    write_field(&database, &uuid, "Allow", "example.com", false)
+        .expect("the write must reach the host");
+
+    let calls = host.calls();
+    assert!(
+        calls.iter().any(|made| made.starts_with("entry_set_field")),
+        "the write must be the one that does not name the protection: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|made| made.starts_with("entry_set_field_with_protection")),
+        "the write must not name the protection: {calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|made| made.starts_with("notify KeePassHTTP")),
+        "the user must be told that the host is too old: {calls:?}"
+    );
 }
 
 #[test]

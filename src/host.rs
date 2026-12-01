@@ -60,6 +60,25 @@ impl Database for HostDatabase {
             .map_err(|_| Error::Refused)
     }
 
+    fn set_field_with_protection(
+        &self,
+        uuid: &Uuid,
+        name: &str,
+        value: &str,
+        protected: bool,
+    ) -> Result<(), Error> {
+        self.api
+            .api()
+            .entry_set_field_with_protection(&uuid.to_string(), name, value, protected)
+            .map_err(|_| Error::Refused)
+    }
+
+    fn names_the_protection(&self) -> bool {
+        // The capability that names the protection is version 8's. A
+        // host that is older does not offer it.
+        self.api.api().abi_version() >= 8
+    }
+
     fn create_entry(&self, group: &str, entry: NewEntry) -> Result<Uuid, Error> {
         let created = self
             .api

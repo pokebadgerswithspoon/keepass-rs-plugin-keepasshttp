@@ -687,6 +687,72 @@ fn the_decision_is_remembered_on_the_entry() {
 }
 
 #[test]
+fn the_list_of_allowed_hosts_is_in_the_clear() {
+    // The list is the user's own record of their decisions, and the
+    // reference writes it in the clear, so that the user can read it.
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("GitHub", "https://github.invalid");
+    let user = Arc::new(StubUser::answering_in_order(vec![
+        Answer::accepted(vec![NAME.to_string()]),
+        Answer::accepted(vec!["Allow".to_string(), "true".to_string()]),
+    ]));
+    let context = context(database.clone(), user);
+
+    let client = Client::new("PHP");
+    answer(&context, &client.offer(&client.key));
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/")],
+    );
+    answer(&context, &body);
+
+    let config = database
+        .field(&uuid, "KeePassHttp Settings")
+        .expect("the decision is there");
+    assert!(
+        !config.protected,
+        "the list must be in the clear, so that the user can read it: {config:?}"
+    );
+}
+
+#[test]
+fn a_host_that_is_too_old_masks_the_list_and_says_so() {
+    // A host that cannot be told how a value is to be held writes the
+    // list protected, and the user is told why.
+    let database = Arc::new(MapDatabase::without_the_protection());
+    let uuid = database.add("GitHub", "https://github.invalid");
+    let user = Arc::new(StubUser::answering_in_order(vec![
+        Answer::accepted(vec![NAME.to_string()]),
+        Answer::accepted(vec!["Allow".to_string(), "true".to_string()]),
+    ]));
+    let context = context(database.clone(), user);
+
+    let client = Client::new("PHP");
+    answer(&context, &client.offer(&client.key));
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://github.invalid/")],
+    );
+    answer(&context, &body);
+
+    let config = database
+        .field(&uuid, "KeePassHttp Settings")
+        .expect("the decision is there");
+    assert!(
+        config.protected,
+        "the list must be masked on such a host: {config:?}"
+    );
+
+    let notifications = database.notifications();
+    assert!(
+        notifications
+            .iter()
+            .any(|(_, body)| body.contains("keepass-rs")),
+        "the user must be told that the host is too old: {notifications:?}"
+    );
+}
+
+#[test]
 fn the_decision_is_not_remembered_when_the_user_does_not_say_so() {
     let database = Arc::new(MapDatabase::new());
     let uuid = database.add("GitHub", "https://github.invalid");

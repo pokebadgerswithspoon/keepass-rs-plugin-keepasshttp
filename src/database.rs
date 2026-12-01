@@ -91,7 +91,36 @@ pub trait Database: Send + Sync {
     fn field(&self, uuid: &Uuid, name: &str) -> Option<Field>;
 
     /// Write a field of an entry.
+    ///
+    /// The value of a custom field is written protected: the plugin
+    /// does not say otherwise, and a value whose nature nobody has
+    /// said is protected.
     fn set_field(&self, uuid: &Uuid, name: &str, value: &str) -> Result<(), Error>;
+
+    /// Write a field of an entry, and say whether the value of a
+    /// custom field is protected.
+    ///
+    /// The choice says how the value of a *custom* field is held. The
+    /// password is protected whatever the plugin says, and the title,
+    /// the user name, the URL and the notes are in the clear, as they
+    /// are in KeePass.
+    fn set_field_with_protection(
+        &self,
+        uuid: &Uuid,
+        name: &str,
+        value: &str,
+        protected: bool,
+    ) -> Result<(), Error> {
+        let _ = protected;
+        self.set_field(uuid, name, value)
+    }
+
+    /// Whether the host can be told how a value is to be held.
+    ///
+    /// A host that is older than version 8 does not offer the choice:
+    /// the value of a custom field is written protected whatever the
+    /// plugin says.
+    fn names_the_protection(&self) -> bool;
 
     /// Create an entry in a group.
     fn create_entry(&self, group: &str, entry: NewEntry) -> Result<Uuid, Error>;
@@ -101,6 +130,37 @@ pub trait Database: Send + Sync {
 
     /// Tell the user something.
     fn notify(&self, title: &str, body: &str) -> bool;
+}
+
+/// Write a field of an entry, and say whether the value of a custom
+/// field is protected.
+///
+/// The choice is the plugin's, and the plugin knows what its values
+/// are: a key it shares with a client is a secret, and the list of the
+/// hosts the user has allowed is not.
+///
+/// A host that cannot be told how a value is to be held — one that is
+/// older than version 8 — writes the value protected, which is what it
+/// would have done with it anyway, and the user is told, because a
+/// value they are meant to read is masked.
+pub fn write_field(
+    database: &dyn Database,
+    uuid: &Uuid,
+    name: &str,
+    value: &str,
+    protected: bool,
+) -> Result<(), Error> {
+    if database.names_the_protection() {
+        return database.set_field_with_protection(uuid, name, value, protected);
+    }
+    if !protected {
+        database.notify(
+            "KeePassHTTP",
+            "This version of keepass-rs cannot write a value in the clear, so the list of \
+             the hosts you have allowed and denied is masked. Update keepass-rs to read it.",
+        );
+    }
+    database.set_field(uuid, name, value)
 }
 
 /// The database, as a map.
@@ -119,6 +179,8 @@ pub struct MapDatabase {
     open: Mutex<bool>,
     /// The notifications that were made.
     notifications: Mutex<Vec<(String, String)>>,
+    /// Whether the host can be told how a value is to be held.
+    names_the_protection: bool,
 }
 
 /// An entry of the map.
@@ -150,6 +212,7 @@ impl Default for MapDatabase {
             identity: Mutex::new(None),
             open: Mutex::new(true),
             notifications: Mutex::new(Vec::new()),
+            names_the_protection: true,
         }
     }
 }
@@ -167,6 +230,17 @@ impl MapDatabase {
     pub fn closed() -> Self {
         let database = Self::new();
         *database.open.lock().expect("the open") = false;
+        database
+    }
+
+    /// A map over a host that cannot be told how a value is to be
+    /// held.
+    ///
+    /// A host that is older than version 8 does not offer the choice,
+    /// and the tests drive the plugin against one.
+    pub fn without_the_protection() -> Self {
+        let mut database = Self::new();
+        database.names_the_protection = false;
         database
     }
 
@@ -297,6 +371,38 @@ impl Database for MapDatabase {
             }
         }
         Ok(())
+    }
+
+    fn set_field_with_protection(
+        &self,
+        uuid: &Uuid,
+        name: &str,
+        value: &str,
+        protected: bool,
+    ) -> Result<(), Error> {
+        let mut entries = self.entries.lock().expect("the entries");
+        let entry = entries.get_mut(uuid).ok_or(Error::NoEntry)?;
+        match name {
+            "Title" => entry.title = value.to_string(),
+            "UserName" => entry.user_name = value.to_string(),
+            "Password" => entry.password = value.to_string(),
+            "URL" => entry.url = value.to_string(),
+            "Notes" => entry.notes = value.to_string(),
+            other => {
+                entry.fields.insert(
+                    other.to_string(),
+                    Field {
+                        value: value.to_string(),
+                        protected,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn names_the_protection(&self) -> bool {
+        self.names_the_protection
     }
 
     fn create_entry(&self, group: &str, entry: NewEntry) -> Result<Uuid, Error> {
@@ -494,6 +600,11 @@ pub fn key(database: &dyn Database, name: &str) -> Option<crate::crypto::Secret>
 }
 
 /// Keep the key under the name.
+///
+/// The key is a secret, and it is written protected: the reference
+/// writes it protected too (`KeePassHttp/Handlers.cs:616`). The names
+/// of the keys are the labels the user gave, and they are written in
+/// the clear, so that the user can read which clients have a key.
 pub fn keep_key(
     database: &dyn Database,
     name: &str,
@@ -504,12 +615,12 @@ pub fn keep_key(
     }
     let entry = settings_entry(database).ok_or(Error::NoEntry)?;
     let text = crate::crypto::to_base64(key.expose());
-    database.set_field(&entry, name, &text)?;
+    write_field(database, &entry, name, &text, true)?;
     let mut names = key_names(database);
     if !names.iter().any(|known| known == name) {
         names.push(name.to_string());
     }
-    database.set_field(&entry, KEY_NAMES, &names.join("\n"))
+    write_field(database, &entry, KEY_NAMES, &names.join("\n"), false)
 }
 
 /// The names of the keys the plugin keeps.
@@ -530,6 +641,11 @@ pub fn key_names(database: &dyn Database) -> Vec<String> {
 }
 
 /// Remove every key the plugin keeps.
+///
+/// The interface cannot remove a field, so the key is written over
+/// with nothing. The field was a key's field, and it stays protected:
+/// the plugin removes the key, and it does not also change what the
+/// field looks like.
 pub fn remove_every_key(database: &dyn Database) -> Result<(), Error> {
     // Nothing is made: a database that holds no key holds nothing to
     // remove.
@@ -537,9 +653,9 @@ pub fn remove_every_key(database: &dyn Database) -> Result<(), Error> {
         return Ok(());
     };
     for name in key_names(database) {
-        database.set_field(&entry, &name, "")?;
+        write_field(database, &entry, &name, "", true)?;
     }
-    database.set_field(&entry, KEY_NAMES, "")
+    write_field(database, &entry, KEY_NAMES, "", false)
 }
 
 #[cfg(test)]
@@ -667,5 +783,109 @@ mod tests {
         database.add("My KeePassHttp Settings", "");
 
         assert_eq!(settings_entry(&database), Some(settings));
+    }
+
+    #[test]
+    fn the_key_is_protected_and_the_names_are_not() {
+        // The key is a secret, and the reference writes it protected
+        // (`KeePassHttp/Handlers.cs:616`). The names are the labels
+        // the user gave, and the user is meant to read them.
+        let database = MapDatabase::new();
+        let entry = database.add(SETTINGS_TITLE, "");
+        let key = crate::crypto::Secret::from_bytes(b"a key".to_vec());
+
+        keep_key(&database, "PHP", &key).expect("the key is kept");
+
+        let field = database.field(&entry, "PHP").expect("the key is there");
+        assert!(field.protected, "the key must be protected: {field:?}");
+
+        let names = database
+            .field(&entry, KEY_NAMES)
+            .expect("the names are there");
+        assert!(
+            !names.protected,
+            "the names must be in the clear, so that the user can read them: {names:?}"
+        );
+        assert_eq!(names.value, "PHP");
+    }
+
+    #[test]
+    fn a_removed_key_is_protected_and_holds_nothing() {
+        // The interface cannot remove a field, so the key is written
+        // over with nothing. The field was a key's field, and it stays
+        // protected.
+        let database = MapDatabase::new();
+        let entry = database.add(SETTINGS_TITLE, "");
+        let key = crate::crypto::Secret::from_bytes(b"a key".to_vec());
+        keep_key(&database, "PHP", &key).expect("the key is kept");
+
+        remove_every_key(&database).expect("the keys are removed");
+
+        let field = database.field(&entry, "PHP").expect("the field is there");
+        assert!(
+            field.protected,
+            "the field of a removed key must stay protected: {field:?}"
+        );
+        assert!(field.value.is_empty(), "the field must hold nothing");
+        assert!(key_names(&database).is_empty(), "no key must be left");
+    }
+
+    #[test]
+    fn a_host_that_cannot_be_told_holds_the_value_protected() {
+        // A host that is older than version 8 writes the value
+        // protected, whatever the plugin says, and the user is told
+        // when a value they are meant to read is masked.
+        let database = MapDatabase::without_the_protection();
+        let uuid = database.add("An Entry", "https://example.com");
+
+        write_field(&database, &uuid, "Allow", "example.com", false).expect("the write works");
+
+        let field = database.field(&uuid, "Allow").expect("the field is there");
+        assert!(field.protected, "the value must be protected: {field:?}");
+        assert_eq!(field.value, "example.com");
+
+        let notifications = database.notifications();
+        assert_eq!(notifications.len(), 1, "the user must be told");
+        assert!(
+            notifications[0].1.contains("keepass-rs"),
+            "the user must be told what to do: {notifications:?}"
+        );
+    }
+
+    #[test]
+    fn a_host_that_cannot_be_told_is_not_told_about_a_secret() {
+        // A value the plugin means to be protected is masked on such a
+        // host anyway, and there is nothing to tell the user about.
+        let database = MapDatabase::without_the_protection();
+        let uuid = database.add("An Entry", "https://example.com");
+
+        write_field(&database, &uuid, "AES Key: demo", "a key", true).expect("the write works");
+
+        let field = database
+            .field(&uuid, "AES Key: demo")
+            .expect("the field is there");
+        assert!(field.protected, "the value must be protected: {field:?}");
+        assert!(
+            database.notifications().is_empty(),
+            "the user must not be told about a secret"
+        );
+    }
+
+    #[test]
+    fn a_host_that_can_be_told_is_not_told_anything() {
+        let database = MapDatabase::new();
+        let uuid = database.add("An Entry", "https://example.com");
+
+        write_field(&database, &uuid, "Allow", "example.com", false).expect("the write works");
+
+        let field = database.field(&uuid, "Allow").expect("the field is there");
+        assert!(
+            !field.protected,
+            "the value must be in the clear: {field:?}"
+        );
+        assert!(
+            database.notifications().is_empty(),
+            "the user must not be told anything"
+        );
     }
 }

@@ -546,9 +546,17 @@ fn create_an_entry(
         }
     }
     if changed {
-        let _ = context
-            .database
-            .set_field(&uuid, ENTRY_CONFIG, &the_config_text(&config));
+        // The list is the user's own record of their decisions, and
+        // the reference writes it in the clear
+        // (`KeePassHttp/Handlers.cs:690`), so that the user can read
+        // it.
+        let _ = crate::database::write_field(
+            context.database.as_ref(),
+            &uuid,
+            ENTRY_CONFIG,
+            &the_config_text(&config),
+            false,
+        );
     }
 
     response.success = true;
@@ -997,9 +1005,13 @@ fn remember(context: &Context, uuid: &Uuid, host: &str, allowed: bool) {
         }
         config.allow.retain(|allowed| allowed != host);
     }
-    let _ = context
-        .database
-        .set_field(uuid, ENTRY_CONFIG, &the_config_text(&config));
+    let _ = crate::database::write_field(
+        context.database.as_ref(),
+        uuid,
+        ENTRY_CONFIG,
+        &the_config_text(&config),
+        false,
+    );
 }
 
 /// Tell the user that a credential has been handed over.

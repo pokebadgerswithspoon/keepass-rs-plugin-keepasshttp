@@ -30,11 +30,11 @@ the keepass-rs plugin interface as it stands.
 
 ### The gaps that were closed
 
-Two things the protocol wants that the interface did not have. Both are
-**host-side capabilities**, and both fit in the reserved slots the
+Three things the protocol wants that the interface did not have. All are
+**host-side capabilities**, and all fit in the reserved slots the
 interface froze for exactly this purpose — the shape does not change,
-the interface version goes up, and no plugin is refused. The
-interface is at version **7**, and it names them.
+the interface version goes up, and no plugin is refused. The interface
+is at version **8**, and it names them.
 
 1. **The database's identity.** The protocol's `Hash` is what tells a
    client that the database changed underneath it. The original computes
@@ -45,6 +45,19 @@ interface is at version **7**, and it names them.
 2. **A notification.** The original shows a tray balloon when an entry is
    delivered, so that a user knows a credential left the database. This is
    a security behaviour, not a convenience.
+
+3. **The creation of a group.** The plugin keeps its keys in an entry of
+   its own, in a group of its own, so that the user can see what the
+   plugin keeps at a glance.
+
+Version 8 names a fourth:
+
+4. **A write that says how a value is to be held.** The host protects
+   every value a plugin writes into a custom field, because it cannot
+   tell a plugin's secret from a plugin's policy. The plugin can now say
+   which is which: the key the plugin shares with a client is written
+   protected, and the list of the hosts the user has allowed is written
+   in the clear, where the user can read it.
 
 A third gap was closed after the plugin was planned: a call the host
 carries out on the window's thread used to leave a plugin's thread
@@ -240,6 +253,17 @@ already allowed, and one answer covers all of them: allowing hands
 every one of them over, and denying hands none of them over. The
 answer is kept on each of those entries when the user says to remember
 it.
+
+The list of the hosts the user has allowed and denied is kept **in the
+clear**, so that the user can read it in the database and see what
+they have allowed. The key the plugin shares with a client is a secret
+and is kept protected. The names of the keys are in the clear too, so
+that the user can see which clients have one.
+
+This needs keepass-rs **version 8** or later, which is the version
+that lets a plugin say how a value is to be held. On an older
+keepass-rs the list is masked instead, and the plugin says so when it
+writes it.
 
 A request that hands no credential over asks nothing. The request for
 the number of the entries a URL matches is answered with that number
