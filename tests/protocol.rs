@@ -486,6 +486,46 @@ fn a_request_for_a_subdomain_finds_the_entry_of_the_domain() {
 }
 
 #[test]
+fn a_request_finds_the_entries_of_every_host_above_it() {
+    let database = Arc::new(MapDatabase::new());
+    database.add("Example", "https://example.com/");
+
+    let user = allowing();
+    let context = context(database, user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    // The host of the entry is two labels above the host of the
+    // request, and the entry is found all the same.
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://login.mail.example.com/")],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(
+        response.count,
+        Some(1),
+        "the entry must be found: {response:?}"
+    );
+
+    // And a host that only ends in the same letters is not given it.
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://notexample.com/")],
+    );
+    let response = answer(&context, &body);
+    assert!(
+        entries(&response).is_empty(),
+        "the entry must not be given: {response:?}"
+    );
+}
+
+#[test]
 fn a_url_that_matches_nothing_carries_no_entries() {
     let database = Arc::new(MapDatabase::new());
     database.add("GitHub", "https://github.invalid");

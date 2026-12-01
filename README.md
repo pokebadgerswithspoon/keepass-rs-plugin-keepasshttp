@@ -227,6 +227,13 @@ The plugin writes to the database only when it has something to write.
 A request that only reads the keys — a browser asking whether the key
 it holds is one the plugin knows — leaves the database alone.
 
+Which entries a request is given is decided by the host of its URL. The
+plugin looks for the entries of that host **and of every host above
+it**, so a request for `login.mail.example.com` finds the entries of
+`mail.example.com` and of `example.com`. A host only counts as above
+another one at a domain boundary: `notexample.com` is not above
+`example.com`.
+
 Every request that hands a credential over asks the user first. The
 question names every entry the request matched that the user has not
 already allowed, and one answer covers all of them: allowing hands

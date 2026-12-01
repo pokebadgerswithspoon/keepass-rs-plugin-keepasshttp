@@ -340,16 +340,20 @@ impl Database for MapDatabase {
 
 /// The entries a request's host might match.
 ///
-/// The plugin looks for the entries of the request's host and of the
+/// The plugin looks for the entries of the request's host and of every
 /// host above it, and the rule decides which of them match.
 pub fn candidates(database: &dyn Database, host: &str) -> Vec<Uuid> {
     let mut found = database.search(host, false);
-    if let Some(parent) = parent_host(host) {
+    // Every host above the one given is looked for, and the entries of
+    // every one of them are kept.
+    let mut above = parent_host(host);
+    while let Some(parent) = above {
         for uuid in database.search(parent, false) {
             if !found.contains(&uuid) {
                 found.push(uuid);
             }
         }
+        above = parent_host(parent);
     }
     found
 }
