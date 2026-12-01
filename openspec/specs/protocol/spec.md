@@ -161,15 +161,20 @@ find the entry for `example.com`.
 - **THEN** the plugin does not find the entry whose URL carries
   `example.com`
 
-### Requirement: The plugin looks for the entries of the host above
+### Requirement: The plugin looks for the entries of every host above
 
-The plugin SHALL look for the entries of the request's host and of the
+The plugin SHALL look for the entries of the request's host and of every
 host above it, so that an entry for `example.com` is found by a request
-for `login.example.com`.
+for `login.mail.example.com`.
 
 #### Scenario: A request finds the entry for the host above it
 
 - **WHEN** a client asks for a URL whose host is `login.example.com`
+- **THEN** the plugin finds the entry whose URL carries `example.com`
+
+#### Scenario: A request finds the entry for the host above that
+
+- **WHEN** a client asks for a URL whose host is `login.mail.example.com`
 - **THEN** the plugin finds the entry whose URL carries `example.com`
 
 ### Requirement: A client tests a key it holds
