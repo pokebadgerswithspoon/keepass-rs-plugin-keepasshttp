@@ -106,6 +106,7 @@ jobs:
           token: ${{ secrets.KEEPASS_RS_TOKEN || github.token }}
 
       - name: Cache the cargo downloads
+        if: ${{ !cancelled() }}
         uses: actions/cache@v4
         with:
           path: |
@@ -114,17 +115,20 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: The toolchain
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           cargo fmt --version
           cargo clippy --version
 
       - name: Node
+        if: ${{ !cancelled() }}
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: The openspec command
+        if: ${{ !cancelled() }}
         run: npm install --global "@fission-ai/openspec@${OPENSPEC_VERSION}"
 
       # Every check reports its own outcome: one that fails does not
