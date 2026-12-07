@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# The commits between the previous release and here.
+#
+# The release's description is made from them, and so is the
+# prerelease's — which shows everything `main` has gained since the
+# last release.
+#
+# The previous release is the last tag carrying a plain version. The
+# prereleases carry a development suffix and are not releases.
+
+set -euo pipefail
+
+previous=$(git tag --list 'v*' \
+    | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+    | sort -V \
+    | tail -n 1 || true)
+
+if [ -n "${previous}" ]; then
+    git log --no-merges --pretty=format:'- %s (%h)' "${previous}..HEAD"
+else
+    git log --no-merges --pretty=format:'- %s (%h)' HEAD
+fi
+echo

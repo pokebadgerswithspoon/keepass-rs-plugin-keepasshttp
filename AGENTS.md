@@ -18,6 +18,25 @@ Two repositories, and the difference matters:
 - **this repository** — the plugin. It depends on the interface; it does
   not change it.
 
+## The branches
+
+- **`main`** is the branch the work is merged into.
+- **`release`** is the branch a release is prepared on.
+
+A merge into the main branch publishes a **prerelease**, and a merge
+into the release branch publishes a **release**. A push to the main
+branch publishes neither: a prerelease is published for a merge, and a
+merge is a pull request that was merged.
+
+The version in `Cargo.toml` is a **development** version: it carries a
+`-dev` suffix, so that a build of the codebase is never mistaken for a
+release. A release drops the suffix, and its tag carries the plain
+version.
+
+A release is built against the keepass-rs tag that
+`[package.metadata.keepasshttp] interface-tag` names, and fails when
+that tag is not there. See the README for the machinery.
+
 ## The boundary
 
 The plugin runs **in the application's process**. It can read what the

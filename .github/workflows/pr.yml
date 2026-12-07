@@ -2,16 +2,23 @@ name: PR
 
 on:
   pull_request:
-  push:
-    branches: [main]
+    # `labeled` is here because the platform comes from the labels:
+    # a pull request that is labelled `build:win` must be built for
+    # Windows without waiting for the next push.
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
+  # The checks read the repository, and the build's comment is added
+  # to the pull request. Nothing here may write to the repository's
+  # history: the release workflow is the one that does that, and it
+  # runs on the repository itself.
   contents: read
+  pull-requests: write
 
 # A new push supersedes the run before it: one pull request, one live
 # run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 env:
@@ -19,22 +26,168 @@ env:
   OPENSPEC_VERSION: 1.15.0
 
 jobs:
-  check:
+  select:
+    name: Choose the platform
+    runs-on: ubuntu-latest
+    outputs:
+      platform: ${{ steps.choose.outputs.platform }}
+      suffix: ${{ steps.choose.outputs.suffix }}
+      os: ${{ steps.choose.outputs.os }}
+    steps:
+      - id: choose
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          labels=$(printf '%s' "${LABELS}" | tr '[:upper:]' '[:lower:]')
+          # No label asks for a platform, and then nothing is built:
+          # the outputs stay empty and the build job is skipped.
+          platform=''
+          suffix=''
+          os=''
+          label=''
+          if printf '%s' "${labels}" | grep -q '"build:win"'; then
+            platform=windows
+            suffix=windows-x86_64
+            os=windows-latest
+            label=build:win
+          elif printf '%s' "${labels}" | grep -q '"build:macos"'; then
+            platform=macos
+            suffix=macos-arm64
+            os=macos-latest
+            label=build:macos
+          elif printf '%s' "${labels}" | grep -q '"build:linux"'; then
+            platform=linux
+            suffix=linux-x86_64
+            os=ubuntu-latest
+            label=build:linux
+          fi
+          # The run says what it chose, so that the person who opened
+          # the pull request does not have to read the workflow file
+          # to find out which platform the plugin is for — or how to
+          # ask for one.
+          if [ -n "${platform}" ]; then
+            echo "The platform is ${platform}, asked for by the ${label} label."
+          else
+            echo "No platform was asked for, and nothing is built."
+            echo "Add one of these labels to the pull request to build it:"
+            echo "  build:linux   Linux on x86-64"
+            echo "  build:macos   macOS on Apple silicon"
+            echo "  build:win     Windows on x86-64"
+          fi
+          {
+            echo "platform=${platform}"
+            echo "suffix=${suffix}"
+            echo "os=${os}"
+          } >> "${GITHUB_OUTPUT}"
+
+  checks:
     name: The checks
     runs-on: ubuntu-latest
     steps:
       - name: Check out the plugin
         uses: actions/checkout@v4
         with:
+          # The specification-drift check dates the archived changes
+          # with the commits that introduced them, and a shallow
+          # history dates them all alike.
+          fetch-depth: 0
           path: keepass-rs-plugin-keepasshttp
 
       - name: Check out the application
         # The plugin depends on the interface by path, so the
-        # application has to be beside it.
+        # application has to be beside it. The application is private,
+        # so the run's token cannot read it: a token of the
+        # repository's own is used when there is one.
         uses: actions/checkout@v4
         with:
           repository: pokebadgerswithspoon/keepass-rs
           path: keepass-rs
+          token: ${{ secrets.KEEPASS_RS_TOKEN || github.token }}
+
+      - name: Cache the cargo downloads
+        if: ${{ !cancelled() }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: The toolchain
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cargo fmt --version
+          cargo clippy --version
+
+      - name: Node
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: The openspec command
+        if: ${{ !cancelled() }}
+        run: npm install --global "@fission-ai/openspec@${OPENSPEC_VERSION}"
+
+      # Every check reports its own outcome: one that fails does not
+      # hide the checks after it. The job still fails.
+      - name: The formatting check
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: cargo fmt --check
+
+      - name: The lint check
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: The test suite
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: cargo test --locked
+
+      - name: The specification validation
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: openspec validate --strict --specs
+
+      - name: The specification-drift check
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: scripts/check-spec-sync
+
+  build:
+    # The name is plain: a job's name is rendered before its needs
+    # are resolved, so `needs.select.outputs.platform` would show up
+    # as the expression itself. The `select` job's log says which
+    # platform was chosen, and the artefact's name carries it.
+    name: Build
+    needs: [select, checks]
+    # No label asked for a platform, and then there is nothing to
+    # build. The checks are a need of this job, so the build starts
+    # only once they have passed.
+    if: needs.select.outputs.platform != ''
+    runs-on: ${{ needs.select.outputs.os }}
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: keepass-rs-plugin-keepasshttp
+
+      - name: Check out the application
+        uses: actions/checkout@v4
+        with:
+          repository: pokebadgerswithspoon/keepass-rs
+          path: keepass-rs
+          token: ${{ secrets.KEEPASS_RS_TOKEN || github.token }}
 
       - name: Cache the cargo downloads
         uses: actions/cache@v4
@@ -44,36 +197,96 @@ jobs:
             ~/.cargo/git
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: The toolchain
+      - name: The version
+        id: version
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          SUFFIX: ${{ needs.select.outputs.suffix }}
+        run: |
+          set -euo pipefail
+          # The name carries the commit's hash, so that it says which
+          # build it is and not only which version of the codebase.
+          sha=$(git rev-parse --short HEAD)
+          version=$(scripts/release-version build "${sha}")
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "artefact=keepasshttp-${version}-${SUFFIX}" >> "${GITHUB_OUTPUT}"
+
+      - name: The toolchain and the runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS: 'C:\msys64\usr\bin\bash.exe'
+        run: |
+          # Windows builds in MSYS2 — see the next step.
+          choco install --yes --no-progress msys2
+          & $env:MSYS -lc "pacman -Syu --noconfirm"
+          & $env:MSYS -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc"
+          & $env:MSYS -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-rust"
+          & $env:MSYS -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-python"
+
+      - name: The toolchain is there
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
         run: |
           set -euo pipefail
           cargo fmt --version
           cargo clippy --version
 
-      - name: Node
-        uses: actions/setup-node@v4
+      - name: Build
+        shell: pwsh
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          MSYS: 'C:\msys64\usr\bin\bash.exe'
+        run: |
+          if ("${{ runner.os }}" -eq "Windows") {
+            $env:MSYSTEM = "UCRT64"
+            # A login shell starts in the home directory, so the
+            # workspace is named explicitly.
+            $here = (& $env:MSYS -lc "cygpath -u '$env:GITHUB_WORKSPACE'")
+            $here = ($here | Select-Object -Last 1).Trim()
+            & $env:MSYS -lc "cd '$here/keepass-rs-plugin-keepasshttp' && scripts/build --release"
+          } else {
+            scripts/build --release
+          }
+
+      - name: Package
+        shell: pwsh
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          MSYS: 'C:\msys64\usr\bin\bash.exe'
+          VERSION: ${{ steps.version.outputs.version }}
+          SUFFIX: ${{ needs.select.outputs.suffix }}
+        run: |
+          if ("${{ runner.os }}" -eq "Windows") {
+            $env:MSYSTEM = "UCRT64"
+            $here = (& $env:MSYS -lc "cygpath -u '$env:GITHUB_WORKSPACE'")
+            $here = ($here | Select-Object -Last 1).Trim()
+            & $env:MSYS -lc "cd '$here/keepass-rs-plugin-keepasshttp' && scripts/package-plugin $env:VERSION $env:SUFFIX"
+          } else {
+            scripts/package-plugin "$env:VERSION" "$env:SUFFIX"
+          }
+
+      - name: Upload the artefact
+        id: upload
+        uses: actions/upload-artifact@v4
         with:
-          node-version: 22
+          name: ${{ steps.version.outputs.artefact }}
+          path: keepass-rs-plugin-keepasshttp/dist/*.kpplugin
+          if-no-files-found: error
 
-      - name: The openspec command
-        run: npm install --global "@fission-ai/openspec@${OPENSPEC_VERSION}"
-
-      - name: The formatting check
+      - name: Comment on the pull request
+        shell: bash
         working-directory: keepass-rs-plugin-keepasshttp
-        run: cargo fmt --check
-
-      - name: The lint check
-        working-directory: keepass-rs-plugin-keepasshttp
-        run: cargo clippy --all-targets
-
-      - name: The test suite
-        working-directory: keepass-rs-plugin-keepasshttp
-        run: cargo test
-
-      - name: The specification validation
-        working-directory: keepass-rs-plugin-keepasshttp
-        run: openspec validate --strict --specs
-
-      - name: The build
-        working-directory: keepass-rs-plugin-keepasshttp
-        run: cargo build --release --locked
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARTEFACT_NAME: ${{ steps.version.outputs.artefact }}
+          ARTEFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          scripts/pr-build-comment \
+            "${{ needs.select.outputs.platform }}" \
+            "${ARTEFACT_NAME}" \
+            "${ARTEFACT_URL}"

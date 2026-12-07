@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Remove the prereleases that have grown stale.
+
+The prerelease workflow publishes a release on every merge to the main
+branch. Each one is a snapshot of a single commit, superseded by the
+next within hours, and nothing takes the old ones away: the releases
+page and the tag list grow by one per merge, forever.
+
+This script removes the prereleases that have been published for more
+than a fortnight, each with the tag it points at. A release is never
+removed, and neither is anything the prerelease workflow did not
+publish.
+
+    prerelease-cleanup                  remove the stale prereleases
+    prerelease-cleanup --dry-run        say what would be removed
+    prerelease-cleanup --releases FILE  read the listing from a file
+
+The listing is the repository's releases, as the GitHub API reports
+them. The repository is the one GITHUB_REPOSITORY names, or the one
+`gh repo view` reports.
+
+Exit codes:
+    0  nothing failed
+    1  at least one removal failed
+    2  bad usage
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+
+# The tag of a prerelease the prerelease workflow published: the
+# codebase's version, which carries a development suffix, with the
+# commit's hash added as a second pre-release identifier.
+PRERELEASE_TAG = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9a-f]+$")
+
+# How long a prerelease is kept. A fortnight.
+MAX_AGE_DAYS = 14
+
+
+def repository() -> str:
+    """The repository the releases are read from."""
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if repo:
+        return repo
+    result = subprocess.run(
+        [
+            "gh",
+            "repo",
+            "view",
+            "--json",
+            "nameWithOwner",
+            "--jq",
+            ".nameWithOwner",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "gh repo view failed")
+    return result.stdout.strip()
+
+
+def fetch(repo: str) -> list[dict]:
+    """The repository's releases, as the API reports them.
+
+    The listing is paginated: there is one prerelease per merge, and
+    the API answers with the newest ones first, so the releases this
+    script is for are on the pages that are not read without it.
+    """
+    result = subprocess.run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{repo}/releases?per_page=100",
+            "--jq",
+            ".[] | {tag_name: .tag_name, prerelease: .prerelease, "
+            "draft: .draft, published_at: .published_at}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "gh api failed")
+    releases = []
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if line:
+            releases.append(json.loads(line))
+    return releases
+
+
+def read_listing(path: str) -> list[dict]:
+    """The releases in a saved listing."""
+    text = open(path, encoding="utf-8").read()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        data = [json.loads(line) for line in text.splitlines() if line.strip()]
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        raise RuntimeError(f"{path}: not a listing of releases")
+    return data
+
+
+def published(release: dict) -> datetime | None:
+    """When a release was published, if it ever was."""
+    stamp = release.get("published_at")
+    if not stamp:
+        return None
+    stamp = str(stamp)
+    if stamp.endswith("Z"):
+        stamp = stamp[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+
+
+def kind(release: dict) -> str:
+    """What a release is."""
+    if release.get("draft"):
+        return "draft"
+    if release.get("prerelease"):
+        return "prerelease"
+    return "release"
+
+
+def candidates(releases: list[dict], now: datetime) -> list[dict]:
+    """The prereleases that have been published for too long.
+
+    A release is a candidate when GitHub marks it as a prerelease, when
+    it is not a draft, when its tag carries the version the prerelease
+    workflow publishes, and when it was published more than a fortnight
+    ago. The oldest one comes first.
+    """
+    cutoff = now - timedelta(days=MAX_AGE_DAYS)
+    stale = []
+    for release in releases:
+        if not release.get("prerelease") or release.get("draft"):
+            continue
+        if not PRERELEASE_TAG.match(str(release.get("tag_name") or "")):
+            continue
+        when = published(release)
+        if when is None or when >= cutoff:
+            continue
+        stale.append(release)
+    stale.sort(key=published)
+    return stale
+
+
+def gone(repo: str, tag: str) -> bool:
+    """Whether a release is not there any more."""
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repo}/releases/tags/{tag}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return False
+    return "HTTP 404" in result.stderr
+
+
+def remove(repo: str, tag: str) -> tuple[str, str]:
+    """Remove a release and the tag it points at.
+
+    Returns what happened and, when it went wrong, why: "removed",
+    "gone" when the release was not there any more, and "failed".
+    """
+    result = subprocess.run(
+        [
+            "gh",
+            "release",
+            "delete",
+            tag,
+            "--yes",
+            "--cleanup-tag",
+            "--repo",
+            repo,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return "removed", ""
+    # The release may have been removed by hand between the listing and
+    # the deletion. That is not a failure.
+    if gone(repo, tag):
+        return "gone", ""
+    reason = result.stderr.strip() or result.stdout.strip() or "the removal failed"
+    return "failed", reason
+
+
+def fail(message: str) -> None:
+    """Say what went wrong.
+
+    The error stream is flushed after the output stream, so that the
+    log of a run reads in the order the things happened in.
+    """
+    sys.stdout.flush()
+    print(message, file=sys.stderr, flush=True)
+
+
+def describe(release: dict, stale: bool) -> str:
+    """A line about a release."""
+    tag = str(release.get("tag_name") or "")
+    when = str(release.get("published_at") or "unpublished")
+    line = f"{tag:<24} {when:<22} {kind(release):<11}"
+    return line + "stale" if stale else line.rstrip()
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Remove the prereleases that have been published for more than "
+            f"{MAX_AGE_DAYS} days."
+        ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="say what would be removed, and remove nothing",
+    )
+    parser.add_argument(
+        "--releases",
+        metavar="FILE",
+        help="read the listing from a file instead of from the API",
+    )
+    args = parser.parse_args(argv[1:])
+
+    try:
+        repo = repository()
+    except RuntimeError as exc:
+        fail(f"prerelease-cleanup: {exc}")
+        return 1
+
+    if args.releases:
+        try:
+            releases = read_listing(args.releases)
+        except (OSError, RuntimeError, json.JSONDecodeError) as exc:
+            fail(f"prerelease-cleanup: {exc}")
+            return 2
+    else:
+        try:
+            releases = fetch(repo)
+        except (RuntimeError, json.JSONDecodeError) as exc:
+            fail(f"prerelease-cleanup: {exc}")
+            return 1
+
+    now = datetime.now(timezone.utc)
+    stale = candidates(releases, now)
+    tags = {str(release.get("tag_name") or "") for release in stale}
+
+    for release in releases:
+        tag = str(release.get("tag_name") or "")
+        print(describe(release, tag in tags))
+
+    print()
+    print(f"{len(stale)} prerelease(s) published more than {MAX_AGE_DAYS} days ago")
+
+    if not stale:
+        return 0
+
+    if args.dry_run:
+        for release in stale:
+            print(f"would remove {release['tag_name']}")
+        return 0
+
+    failures = 0
+    for release in stale:
+        tag = str(release["tag_name"])
+        outcome, error = remove(repo, tag)
+        if outcome == "removed":
+            print(f"removed {tag}")
+        elif outcome == "gone":
+            print(f"already gone {tag}")
+        else:
+            failures += 1
+            fail(f"failed to remove {tag}: {error}")
+
+    if failures:
+        fail(f"FAIL: {failures} removal(s) failed")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# The flags a build carries so that the plugin holds no path of the
+# machine that built it.
+#
+# usage: build-flags
+#
+# The paths of the building machine are in the plugin: rustc writes the
+# path of every source file into it, for the messages of a panic, and
+# the path of the registry the crates came from is in there too. They
+# are remapped to fixed paths, so that the plugin says where its code
+# is and not where it was built.
+#
+# The cargo home is the one that matters most: the crates of the
+# registry are compiled with an absolute path under it. The plugin's
+# own tree is remapped as well, and so is the application's beside it:
+# the plugin is built against the interface there, and that path is in
+# the plugin too.
+#
+# On Windows the build runs in MSYS2, where the shell's paths are MSYS
+# paths and the paths rustc sees are Windows paths. They are converted
+# here, so that the prefix given to rustc is the one it will match.
+#
+# The flags are printed one per line. The caller joins them with the
+# unit separator and gives them to cargo in
+# `CARGO_ENCODED_RUSTFLAGS`: cargo reads `RUSTFLAGS` as one argument
+# per space, and a path may hold a space of its own.
+
+set -euo pipefail
+
+workspace="${PWD}"
+cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
+
+if command -v cygpath > /dev/null 2>&1; then
+    workspace=$(cygpath -m "${workspace}")
+    cargo_home=$(cygpath -m "${cargo_home}")
+fi
+
+echo "--remap-path-prefix=${cargo_home}=/cargo"
+echo "--remap-path-prefix=${workspace}=/keepass-rs-plugin-keepasshttp"
+
+# The application beside the plugin: the interface it is built against.
+# A release builds against the interface at a tag instead, and then
+# there is no application beside it.
+if [ -d "../keepass-rs" ]; then
+    application=$(cd ../keepass-rs && pwd)
+    if command -v cygpath > /dev/null 2>&1; then
+        application=$(cygpath -m "${application}")
+    fi
+    echo "--remap-path-prefix=${application}=/keepass-rs"
+fi

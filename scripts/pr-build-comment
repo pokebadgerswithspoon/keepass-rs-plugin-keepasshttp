@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Keep a pull request's build comment up to date.
+#
+# usage: pr-build-comment <platform> <artefact-name> <artefact-url>
+#
+# The comment is found by a hidden marker, so that a rebuild edits the
+# comment it wrote before instead of adding another one. The entry of
+# the build before is struck through, and the new one is added below
+# it: one comment, with the history of the builds in it.
+#
+# The link points at the artefact itself, and not at the run's list of
+# artefacts: the link leads to the file. GitHub serves an artefact as
+# a zip of what was uploaded, so the name it is downloaded under
+# carries a `.zip`, and the plugin is inside it. The name carries the
+# build's hash, and so it says which build the file is.
+
+set -euo pipefail
+
+marker='<!-- keepasshttp-build -->'
+heading='Builds of this pull request. The newest is live; the older ones are struck through.'
+
+if [ "$#" -ne 3 ]; then
+    echo "usage: pr-build-comment <platform> <artefact-name> <artefact-url>" >&2
+    exit 2
+fi
+
+platform="$1"
+name="$2"
+url="$3"
+repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
+number="${PR_NUMBER:?PR_NUMBER is not set}"
+
+previous=$(gh api --paginate "repos/${repo}/issues/${number}/comments" \
+    --jq ".[] | select(.body | contains(\"${marker}\")) | .id" \
+    | tail -n 1)
+
+# The entries of the comment: every line that is one.
+entries=''
+if [ -n "${previous}" ]; then
+    body=$(gh api "repos/${repo}/issues/comments/${previous}" --jq .body)
+    entries=$(printf '%s\n' "${body}" | grep -E '^(\*\*|~~)' || true)
+fi
+
+# The last entry is the live one: it is struck through, and the new
+# one goes below it.
+count=$(printf '%s\n' "${entries}" | grep -c . || true)
+if [ "${count}" -gt 0 ]; then
+    live=$(printf '%s\n' "${entries}" | grep . | tail -n 1)
+    # `head` and not `sed`: a range of "1,0" prints the first line in
+    # GNU sed, and the older entries would keep the live one twice.
+    older=$(printf '%s\n' "${entries}" | grep . | head -n $((count - 1)))
+    entries="${older}"$'\n'"~~${live}~~"
+fi
+
+comment=$(printf '%s\n%s\n' "${marker}" "${heading}")
+if [ -n "${entries}" ]; then
+    comment="${comment}"$'\n'"${entries}"
+fi
+comment="${comment}"$'\n'"**${platform}** — [${name}.zip](${url})"
+
+if [ -n "${previous}" ]; then
+    gh api --method PATCH "repos/${repo}/issues/comments/${previous}" \
+        -f body="${comment}" >/dev/null
+else
+    gh api --method POST "repos/${repo}/issues/${number}/comments" \
+        -f body="${comment}" >/dev/null
+fi

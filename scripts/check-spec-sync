@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""Check that the OpenSpec main specs match their archived deltas.
+
+Every archived change carries a `specs/<capability>/spec.md` delta
+describing the requirements it added or modified. Those deltas are
+merged into `openspec/specs/<capability>/spec.md` when the change
+archives.
+
+That merge is done by an agent, and it has silently dropped
+requirements before: a delta said "add requirement X", the merge
+wrote the file, `openspec validate` still passed (it validates
+shape, not content), and the requirement was never in the main
+spec. This script is the backstop for exactly that failure.
+
+For every requirement in every archived delta, the LATEST change to
+touch that requirement is authoritative. Its body must be present in
+the corresponding main spec.
+
+A requirement a later change RENAMED is not missing: it has a new
+name, and the new name is the one that must be there.
+
+Archive chronology comes from git commit order, not from the
+directory name: several changes share a date prefix, and name order
+does not match commit order.
+
+Exit codes:
+    0  no errors (warnings may still be printed)
+    1  at least one error
+    2  bad usage / unexpected layout
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ARCHIVE_DIR = os.path.join(REPO_ROOT, "openspec", "changes", "archive")
+SPECS_DIR = os.path.join(REPO_ROOT, "openspec", "specs")
+
+# The OpenSpec validator rejects a requirement body over this many
+# characters. Mirrored here so the check catches it before the
+# validator does.
+MAX_REQUIREMENT_TEXT = 500
+
+DELTA_SECTION_RE = re.compile(
+    r"(?m)^## (ADDED|MODIFIED|REMOVED|RENAMED) Requirements\s*$"
+)
+REQUIREMENT_HEADER_RE = re.compile(r"(?m)^### Requirement: ")
+ANY_HEADER_RE = re.compile(r"(?m)^#{1,6}\s")
+DELTA_SECTION_NAMES = (
+    "## ADDED Requirements",
+    "## MODIFIED Requirements",
+    "## REMOVED Requirements",
+    "## RENAMED Requirements",
+)
+
+RENAME_FROM_RE = re.compile(
+    r"(?m)^-\s*FROM:\s*`?###\s*Requirement:\s*(.+?)`?\s*$"
+)
+RENAME_TO_RE = re.compile(
+    r"(?m)^-\s*TO:\s*`?###\s*Requirement:\s*(.+?)`?\s*$"
+)
+
+
+@dataclass
+class Requirement:
+    name: str
+    body: str
+
+    @property
+    def description(self) -> str:
+        """Body text up to the first heading — what the validator measures."""
+        lines = []
+        for line in self.body.split("\n"):
+            if ANY_HEADER_RE.match(line):
+                break
+            if line.strip():
+                lines.append(line.strip())
+        return "\n".join(lines)
+
+    @property
+    def scenarios(self) -> list[str]:
+        return re.findall(r"(?m)^#### (Scenario: .+)$", self.body)
+
+
+@dataclass
+class Delta:
+    """One archived change's delta for one capability."""
+    change: str
+    capability: str
+    section: str
+    requirement: Requirement
+
+
+@dataclass
+class Rename:
+    """One requirement an archived change renamed."""
+
+    change: str
+    capability: str
+    old: str
+    new: str
+
+
+@dataclass
+class Finding:
+    level: str  # "error" | "warning" | "info"
+    capability: str
+    message: str
+    detail: str = ""
+
+    def render(self) -> str:
+        head = f"[{self.level.upper()}] {self.capability}: {self.message}"
+        return f"{head}\n    {self.detail}" if self.detail else head
+
+
+@dataclass
+class Report:
+    findings: list[Finding] = field(default_factory=list)
+    checked: int = 0
+
+    @property
+    def errors(self) -> list[Finding]:
+        return [f for f in self.findings if f.level == "error"]
+
+    @property
+    def warnings(self) -> list[Finding]:
+        return [f for f in self.findings if f.level == "warning"]
+
+    @property
+    def infos(self) -> list[Finding]:
+        return [f for f in self.findings if f.level == "info"]
+
+    def error(self, capability: str, message: str, detail: str = "") -> None:
+        self.findings.append(Finding("error", capability, message, detail))
+
+    def warn(self, capability: str, message: str, detail: str = "") -> None:
+        self.findings.append(Finding("warning", capability, message, detail))
+
+    def info(self, capability: str, message: str, detail: str = "") -> None:
+        self.findings.append(Finding("info", capability, message, detail))
+
+
+def parse_requirements(body: str) -> list[Requirement]:
+    """Split a requirement section into its requirement blocks."""
+    out: list[Requirement] = []
+    for chunk in REQUIREMENT_HEADER_RE.split(body)[1:]:
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        name, _, rest = chunk.partition("\n")
+        out.append(Requirement(name=name.strip(), body=rest.rstrip()))
+    return out
+
+
+def read_deltas() -> list[Delta]:
+    """Every requirement block in every archived change's delta."""
+    deltas: list[Delta] = []
+    if not os.path.isdir(ARCHIVE_DIR):
+        return deltas
+    for change in sorted(os.listdir(ARCHIVE_DIR)):
+        specs_dir = os.path.join(ARCHIVE_DIR, change, "specs")
+        if not os.path.isdir(specs_dir):
+            continue
+        for capability in sorted(os.listdir(specs_dir)):
+            spec_path = os.path.join(specs_dir, capability, "spec.md")
+            if not os.path.exists(spec_path):
+                continue
+            text = open(spec_path, encoding="utf-8").read()
+            parts = DELTA_SECTION_RE.split(text)
+            # parts = [preamble, section, body, section, body, ...]
+            for i in range(1, len(parts) - 1, 2):
+                section = parts[i]
+                for req in parse_requirements(parts[i + 1]):
+                    deltas.append(
+                        Delta(
+                            change=change,
+                            capability=capability,
+                            section=section,
+                            requirement=req,
+                        )
+                    )
+    return deltas
+
+
+def read_renames() -> list[Rename]:
+    """Every requirement an archived change renamed.
+
+    A rename moves a requirement to a new name. The old name is gone
+    from the main spec on purpose, so the check must know about it:
+    the requirement is not missing, it has a new name, and the new
+    name is the one that must be there.
+    """
+    renames: list[Rename] = []
+    if not os.path.isdir(ARCHIVE_DIR):
+        return renames
+    for change in sorted(os.listdir(ARCHIVE_DIR)):
+        specs_dir = os.path.join(ARCHIVE_DIR, change, "specs")
+        if not os.path.isdir(specs_dir):
+            continue
+        for capability in sorted(os.listdir(specs_dir)):
+            spec_path = os.path.join(specs_dir, capability, "spec.md")
+            if not os.path.exists(spec_path):
+                continue
+            text = open(spec_path, encoding="utf-8").read()
+            parts = DELTA_SECTION_RE.split(text)
+            for i in range(1, len(parts) - 1, 2):
+                if parts[i] != "RENAMED":
+                    continue
+                olds = RENAME_FROM_RE.findall(parts[i + 1])
+                news = RENAME_TO_RE.findall(parts[i + 1])
+                for old, new in zip(olds, news):
+                    renames.append(
+                        Rename(change, capability, old.strip(), new.strip())
+                    )
+    return renames
+
+
+def archive_order() -> dict[str, float]:
+    """Map archive directory name -> chronological rank.
+
+    Git commit order is the truth. Directory names carry a date
+    prefix, but several changes share a date and name order does not
+    match commit order, so fall back to git and only use the name as
+    a last resort.
+
+    An archive that git does not know about yet is the newest thing
+    in the folder: it was archived last, and it is committed next.
+    Ranking it as the oldest would make a change that supersedes an
+    earlier one look older than it.
+    """
+    if not os.path.isdir(ARCHIVE_DIR):
+        return {}
+    ranks: dict[str, float] = {}
+    for name in sorted(os.listdir(ARCHIVE_DIR)):
+        path = os.path.join(ARCHIVE_DIR, name)
+        if not os.path.isdir(path):
+            continue
+        try:
+            out = subprocess.run(
+                ["git", "log", "-1", "--format=%ct", "--", path],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            ).stdout.strip()
+        except OSError:
+            out = ""
+        ranks[name] = int(out) if out.isdigit() else math.inf
+    return ranks
+
+
+ALLOWLIST_PATH = os.path.join(REPO_ROOT, "openspec", "spec-sync-allowlist.txt")
+
+
+def load_allowlist() -> dict[str, str]:
+    """Scenario names deliberately removed or superseded, per capability.
+
+    A scenario may be intentionally renamed or replaced during
+    implementation (for example, a synthetic-fixture scenario
+    superseded by a real-KeePass-fixture one). Such a removal is
+    recorded here with the reason, so the check stays green without
+    losing the audit trail.
+
+    File format: one `capability::scenario name` per line, `#`
+    comments and blank lines ignored.
+    """
+    allowed: dict[str, str] = {}
+    if not os.path.exists(ALLOWLIST_PATH):
+        return allowed
+    for raw in open(ALLOWLIST_PATH, encoding="utf-8"):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, _, reason = line.partition("  # ")
+        allowed[key.strip()] = reason.strip()
+    return allowed
+
+
+def read_main_spec(capability: str) -> str | None:
+    path = os.path.join(SPECS_DIR, capability, "spec.md")
+    if not os.path.isfile(path):
+        return None
+    try:
+        return open(path, encoding="utf-8").read()
+    except OSError as exc:
+        raise RuntimeError(f"cannot read {path}: {exc}") from exc
+
+
+def main_requirements(text: str) -> dict[str, Requirement]:
+    if "## Requirements" not in text:
+        return {}
+    body = text.split("## Requirements", 1)[1]
+    return {r.name: r for r in parse_requirements(body)}
+
+
+def check(report: Report, allowlist: dict[str, str]) -> None:
+    ranks = archive_order()
+    deltas = read_deltas()
+    renames = read_renames()
+
+    if not deltas:
+        report.warn("(all)", "no archived deltas found to check")
+        return
+
+    # The latest change to touch a requirement is authoritative.
+    authoritative: dict[tuple[str, str], Delta] = {}
+    for delta in deltas:
+        key = (delta.capability, delta.requirement.name)
+        current = authoritative.get(key)
+        if current is None or ranks.get(delta.change, 0) >= ranks.get(current.change, 0):
+            authoritative[key] = delta
+
+    missing_main_reported: set[str] = set()
+
+    # The latest rename of a requirement name is the one that counts.
+    renamed: dict[tuple[str, str], Rename] = {}
+    for rename in renames:
+        key = (rename.capability, rename.old)
+        current = renamed.get(key)
+        if current is None or ranks.get(rename.change, 0) >= ranks.get(current.change, 0):
+            renamed[key] = rename
+
+    for (capability, req_name), delta in sorted(authoritative.items()):
+        report.checked += 1
+        main_text = read_main_spec(capability)
+        if main_text is None:
+            # Report the missing main spec once per capability, not
+            # once per requirement.
+            if capability not in missing_main_reported:
+                missing_main_reported.add(capability)
+                report.error(
+                    capability,
+                    "main spec missing for a capability that has an "
+                    "archived delta",
+                    f"expected "
+                    f"{os.path.join('openspec', 'specs', capability, 'spec.md')}",
+                )
+            continue
+
+        main_reqs = main_requirements(main_text)
+
+        if delta.section == "REMOVED":
+            if req_name in main_reqs:
+                report.error(
+                    capability,
+                    f"requirement was REMOVED by {delta.change} but is still "
+                    f"in the main spec",
+                    req_name,
+                )
+            continue
+
+        if req_name not in main_reqs:
+            # A requirement a later change renamed away is not missing:
+            # it has a new name, and the new name must be in the main
+            # spec instead.
+            rename = renamed.get((capability, req_name))
+            if (
+                rename is not None
+                and ranks.get(rename.change, 0) >= ranks.get(delta.change, 0)
+            ):
+                if rename.new not in main_reqs:
+                    report.error(
+                        capability,
+                        f"requirement from {delta.change} was renamed to "
+                        f"{rename.new!r} by {rename.change}, and the new "
+                        "name is missing from the main spec",
+                        req_name,
+                    )
+                else:
+                    report.info(
+                        capability,
+                        f"requirement renamed by {rename.change}",
+                        f"{req_name}\n    -> {rename.new}",
+                    )
+                continue
+            report.error(
+                capability,
+                f"requirement from {delta.change} is missing from the main spec",
+                req_name,
+            )
+            continue
+
+        main_req = main_reqs[req_name]
+        if main_req.body != delta.requirement.body:
+            report.warn(
+                capability,
+                f"requirement differs from its archived delta ({delta.change})",
+                f"{req_name}\n"
+                f"    main: {len(main_req.body)} chars, "
+                f"delta: {len(delta.requirement.body)} chars\n"
+                f"    main scenarios: {main_req.scenarios}\n"
+                f"    delta scenarios: {delta.requirement.scenarios}",
+            )
+
+        # A scenario counts as lost only when it is absent from the
+        # whole capability: moving a scenario between requirements is
+        # a legitimate reorganization, not a loss.
+        capability_scenarios = {
+            scenario for req in main_reqs.values() for scenario in req.scenarios
+        }
+        for scenario in delta.requirement.scenarios:
+            if scenario in capability_scenarios:
+                continue
+            allow_key = f"{capability}::{scenario}"
+            if allow_key in allowlist:
+                report.info(
+                    capability,
+                    "scenario intentionally superseded (allowlisted)",
+                    f"{scenario}"
+                    + (f"\n    {allowlist[allow_key]}" if allowlist[allow_key] else ""),
+                )
+                continue
+            report.error(
+                capability,
+                "scenario present in the archived delta is absent from "
+                "the capability",
+                f"{req_name}: {scenario}",
+            )
+
+        desc_len = len(main_req.description)
+        if desc_len > MAX_REQUIREMENT_TEXT:
+            report.error(
+                capability,
+                f"requirement description is {desc_len} chars "
+                f"(limit {MAX_REQUIREMENT_TEXT})",
+                req_name,
+            )
+
+    # Structural checks on every main spec.
+    if os.path.isdir(SPECS_DIR):
+        for capability in sorted(os.listdir(SPECS_DIR)):
+            if not os.path.isdir(os.path.join(SPECS_DIR, capability)):
+                # Not a capability directory (e.g. a .gitkeep); ignore.
+                continue
+            spec_path = os.path.join(SPECS_DIR, capability, "spec.md")
+            if not os.path.isfile(spec_path):
+                continue
+            text = open(spec_path, encoding="utf-8").read()
+
+            leaked = [s for s in DELTA_SECTION_NAMES if s in text]
+            if leaked:
+                report.error(
+                    capability,
+                    "delta-style section header leaked into the main spec",
+                    ", ".join(leaked),
+                )
+
+            expected_title = f"# {capability} Specification"
+            first = text.split("\n", 1)[0].strip()
+            if first != expected_title:
+                report.error(
+                    capability,
+                    "main spec must start with the canonical title",
+                    f"expected {expected_title!r}, got {first!r}",
+                )
+
+            if "## Purpose" not in text:
+                report.error(capability, "main spec has no ## Purpose section")
+            if "## Requirements" not in text:
+                report.error(capability, "main spec has no ## Requirements section")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Check that the OpenSpec main specs contain every requirement "
+            "their archived deltas added or modified."
+        )
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="emit machine-readable JSON"
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="print errors only; suppress warnings and info",
+    )
+    args = parser.parse_args()
+
+    report = Report()
+    try:
+        check(report, load_allowlist())
+    except Exception as exc:  # noqa: BLE001 - top-level guard
+        print(f"check-spec-sync: unexpected failure: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "checked": report.checked,
+                    "errors": [
+                        {"capability": f.capability, "message": f.message, "detail": f.detail}
+                        for f in report.errors
+                    ],
+                    "warnings": [
+                        {"capability": f.capability, "message": f.message, "detail": f.detail}
+                        for f in report.warnings
+                    ],
+                    "infos": [
+                        {"capability": f.capability, "message": f.message, "detail": f.detail}
+                        for f in report.infos
+                    ],
+                },
+                indent=2,
+            )
+        )
+        return 1 if report.errors else 0
+
+    for finding in report.findings:
+        if finding.level in ("info", "warning") and args.quiet:
+            continue
+        print(finding.render())
+
+    print()
+    print(f"checked {report.checked} requirement(s) against the main specs")
+    if report.errors:
+        print(f"FAIL: {len(report.errors)} error(s), {len(report.warnings)} warning(s)")
+        return 1
+    if report.warnings:
+        print(f"PASS with {len(report.warnings)} warning(s) - review them")
+        return 0
+    print("PASS: main specs match their archived deltas")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
