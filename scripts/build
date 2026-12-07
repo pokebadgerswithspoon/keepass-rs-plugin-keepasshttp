@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Build the plugin.
+#
+# usage: build [--release]
+#
+# The build carries the flags that remap the paths of the machine that
+# builds it, so that the plugin holds no path of it. See
+# `scripts/build-flags`.
+#
+# The build is locked: the lock file is committed, and a build that
+# would change it is a build that is not the one the lock file says.
+
+set -euo pipefail
+
+profile="debug"
+if [ "${1:-}" = "--release" ]; then
+    profile="release"
+fi
+
+# The flags are given to cargo in `CARGO_ENCODED_RUSTFLAGS`, which
+# separates them with the unit separator: cargo reads `RUSTFLAGS` as
+# one argument per space, and a path may hold a space of its own.
+encoded=$(scripts/build-flags | tr '\n' $'\x1f')
+export CARGO_ENCODED_RUSTFLAGS="${encoded%$'\x1f'}"
+
+cargo build "--${profile}" --locked

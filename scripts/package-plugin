@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Package the built plugin for one platform.
+#
+# usage: package-plugin <version> <suffix> [output-directory]
+#
+# The file is named for the version and the platform it was built for:
+#
+#   keepasshttp-0.1.0-linux-x86_64.kpplugin
+#
+# It is the file the application loads: the extension is exactly
+# `kpplugin`, which is what the application looks for, and the name is
+# the one the release gives it.
+
+set -euo pipefail
+
+if [ "$#" -lt 2 ]; then
+    echo "usage: package-plugin <version> <suffix> [output-directory]" >&2
+    exit 2
+fi
+
+version="$1"
+suffix="$2"
+out="${3:-dist}"
+
+# The library the crate builds, whatever the platform calls it.
+built=""
+for candidate in \
+    target/release/libkeepass_rs_plugin_keepasshttp.so \
+    target/release/libkeepass_rs_plugin_keepasshttp.dylib \
+    target/release/keepass_rs_plugin_keepasshttp.dll; do
+    if [ -f "${candidate}" ]; then
+        built="${candidate}"
+        break
+    fi
+done
+
+if [ -z "${built}" ]; then
+    echo "no built plugin in target/release" >&2
+    exit 1
+fi
+
+mkdir -p "${out}"
+name="keepasshttp-${version}-${suffix}.kpplugin"
+cp "${built}" "${out}/${name}"
+echo "${name}"

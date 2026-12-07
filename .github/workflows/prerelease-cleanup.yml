@@ -1,0 +1,39 @@
+name: Prerelease cleanup
+
+on:
+  # The cleanup runs on its own, every day. The minute is off the top
+  # of the hour: GitHub delays the minutes that are heavily loaded, and
+  # the cleanup is in no hurry.
+  schedule:
+    - cron: '23 4 * * *'
+  # And it can be run by hand, to see what it would remove.
+  workflow_dispatch:
+
+# Two runs must not race each other: the second one waits for the
+# first, and finds nothing left to remove.
+concurrency:
+  group: prerelease-cleanup
+  cancel-in-progress: false
+
+permissions:
+  # It deletes releases and the tags they point at.
+  contents: write
+
+jobs:
+  cleanup:
+    name: Remove the stale prereleases
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+        with:
+          path: keepass-rs-plugin-keepasshttp
+
+      - name: Remove the stale prereleases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          scripts/prerelease-cleanup

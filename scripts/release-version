@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""The version the release machinery uses.
+
+The codebase's version is a *development* version: it carries a `-dev`
+suffix, so that a build of the codebase is never mistaken for a
+release. Only the release drops the suffix.
+
+    release-version current            the codebase's version
+    release-version release             the version a release carries
+    release-version build HASH          the version a build of a commit carries
+    release-version prerelease HASH     the version a prerelease carries
+    release-version bump minor|major    the version a bump writes
+    release-version set VERSION         write a version into the manifest
+
+The version is read from `[package]` in `Cargo.toml`.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / "Cargo.toml"
+SECTION = "[package]"
+
+# MAJOR.MINOR.PATCH, with an optional pre-release and build metadata.
+VERSION = re.compile(
+    r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)"
+    r"(?:-(?P<pre>[0-9A-Za-z.-]+))?"
+    r"(?:\+(?P<build>[0-9A-Za-z.-]+))?$"
+)
+
+
+def _section_lines() -> list[tuple[int, str]]:
+    """The lines of the manifest's `[package]` section."""
+    lines = MANIFEST.read_text(encoding="utf-8").splitlines(keepends=True)
+    inside = False
+    found = []
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            inside = stripped == SECTION
+            continue
+        if inside:
+            found.append((index, line))
+    return found
+
+
+def current() -> str:
+    """The version the codebase declares."""
+    for _, line in _section_lines():
+        stripped = line.strip()
+        if stripped.startswith("version"):
+            return stripped.split("=", 1)[1].strip().strip('"')
+    raise SystemExit(f"no version in {SECTION} of {MANIFEST}")
+
+
+def parse(version: str):
+    """The parts of a version."""
+    match = VERSION.match(version)
+    if match is None:
+        raise SystemExit(f"not a version: {version}")
+    return match
+
+
+def release(version: str) -> str:
+    """The version a release carries: the plain semver."""
+    parts = parse(version)
+    return f"{parts['major']}.{parts['minor']}.{parts['patch']}"
+
+
+def build(version: str, commit: str) -> str:
+    """The version a build of the commit carries.
+
+    A development version with the commit it was built from added as
+    a second pre-release identifier. It is a pre-release, so it sorts
+    *before* the release it precedes — build metadata would not, since
+    it does not affect precedence — and every build gets a version of
+    its own.
+    """
+    parts = parse(version)
+    pre = parts["pre"]
+    pre = f"{pre}.{commit}" if pre else commit
+    return f"{parts['major']}.{parts['minor']}.{parts['patch']}-{pre}"
+
+
+def prerelease(version: str, commit: str) -> str:
+    """The version a prerelease carries: the version a build carries."""
+    return build(version, commit)
+
+
+def bump(version: str, kind: str) -> str:
+    """The version a bump writes.
+
+    The minor or the major is raised, the parts below it are zeroed,
+    and the development suffix is kept: the branch the bump lands on
+    stays a development branch.
+    """
+    parts = parse(version)
+    major = int(parts["major"])
+    minor = int(parts["minor"])
+    patch = int(parts["patch"])
+    if kind == "major":
+        major, minor, patch = major + 1, 0, 0
+    elif kind == "minor":
+        minor, patch = minor + 1, 0
+    else:
+        raise SystemExit(f"not a bump: {kind}")
+    pre = parts["pre"]
+    suffix = f"-{pre}" if pre else ""
+    return f"{major}.{minor}.{patch}{suffix}"
+
+
+VERSION_FIELD = re.compile(r'version = "[^"]*"')
+
+
+def _with_version(line: str, version: str) -> str:
+    """A line that declares the version."""
+    indent = line[: len(line) - len(line.lstrip())]
+    ending = "\n" if line.endswith("\n") else ""
+    return f'{indent}version = "{version}"{ending}'
+
+
+def write(version: str) -> None:
+    """Write a version into the manifest."""
+    parse(version)
+    lines = MANIFEST.read_text(encoding="utf-8").splitlines(keepends=True)
+    section = ""
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            section = stripped
+            continue
+        if section == SECTION and stripped.startswith("version"):
+            lines[index] = _with_version(line, version)
+    MANIFEST.write_text("".join(lines), encoding="utf-8")
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    command = argv[1]
+    version = current()
+    if command == "current":
+        print(version)
+    elif command == "release":
+        print(release(version))
+    elif command == "build":
+        if len(argv) < 3:
+            raise SystemExit("build needs the commit's hash")
+        print(build(version, argv[2]))
+    elif command == "prerelease":
+        if len(argv) < 3:
+            raise SystemExit("prerelease needs the commit's hash")
+        print(prerelease(version, argv[2]))
+    elif command == "bump":
+        if len(argv) < 3:
+            raise SystemExit("bump needs minor or major")
+        print(bump(version, argv[2]))
+    elif command == "set":
+        if len(argv) < 3:
+            raise SystemExit("set needs a version")
+        write(argv[2])
+    else:
+        raise SystemExit(f"not a command: {command}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

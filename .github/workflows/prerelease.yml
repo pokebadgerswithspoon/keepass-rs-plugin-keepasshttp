@@ -1,0 +1,100 @@
+name: Prerelease
+
+on:
+  # A prerelease is published for a merge, and a merge is a pull
+  # request that was merged. A push to `main` publishes nothing.
+  pull_request:
+    branches: [main]
+    types: [closed]
+
+# Two merges in quick succession must both publish a prerelease, so
+# nothing here is cancelled: the second run waits for the first. The
+# runs are grouped by the branch they publish to, so that they queue
+# up in the order they were merged.
+concurrency:
+  group: prerelease-${{ github.event.pull_request.base.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prerelease:
+    name: Prerelease
+    # A pull request that was closed without being merged publishes
+    # nothing.
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # The commit that was merged, and not the merge ref the
+          # pull request is built from: the prerelease is published
+          # for the commit `main` holds.
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          path: keepass-rs-plugin-keepasshttp
+
+      - name: Check out the application
+        # The plugin is built against the interface in the checkout
+        # beside it: a prerelease is a snapshot of one commit, and it
+        # is superseded within hours.
+        uses: actions/checkout@v4
+        with:
+          repository: pokebadgerswithspoon/keepass-rs
+          path: keepass-rs
+          token: ${{ secrets.KEEPASS_RS_TOKEN || github.token }}
+
+      - name: The version
+        id: version
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse --short HEAD)
+          version=$(scripts/release-version prerelease "${sha}")
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+
+      - name: The description
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          {
+            echo "What has landed on \`main\` since the last release:"
+            echo
+            scripts/release-commits
+          } > "${RUNNER_TEMP}/notes.md"
+
+      - name: Build
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: scripts/build --release
+
+      - name: Package
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/package-plugin "${VERSION}" "linux-x86_64"
+          scripts/package-sources "${VERSION}"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.version.outputs.sha }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          gh release create "v${VERSION}" \
+            --title "keepasshttp ${VERSION}" \
+            --notes-file "${RUNNER_TEMP}/notes.md" \
+            --prerelease \
+            --target "${SHA}" \
+            dist/*.kpplugin dist/*.tar.gz

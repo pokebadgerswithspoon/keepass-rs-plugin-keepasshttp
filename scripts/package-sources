@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Package the sources for one version.
+#
+# usage: package-sources <version> [output-directory]
+#
+# The archive holds the tree of the commit that is checked out, named
+# for the version:
+#
+#   keepass-rs-plugin-keepasshttp-0.1.0-sources.tar.gz
+#
+# It is made by `git archive`, so it holds what the commit holds and
+# nothing else: no build output, and no `.git` directory. The tree is
+# under a directory named for the version, so that unpacking the
+# archive does not spill it into the current one.
+
+set -euo pipefail
+
+if [ "$#" -lt 1 ]; then
+    echo "usage: package-sources <version> [output-directory]" >&2
+    exit 2
+fi
+
+version="$1"
+out="${2:-dist}"
+archive="${out}/keepass-rs-plugin-keepasshttp-${version}-sources.tar.gz"
+
+mkdir -p "${out}"
+rm -f "${archive}"
+
+git archive --format=tar.gz \
+    --prefix="keepass-rs-plugin-keepasshttp-${version}/" \
+    -o "${archive}" HEAD
+
+echo "keepass-rs-plugin-keepasshttp-${version}-sources.tar.gz"

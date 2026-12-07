@@ -103,7 +103,7 @@ The plugin is a `cdylib` that exports two symbols. The
 ```toml
 [package]
 name = "keepass-rs-plugin-keepasshttp"
-version = "0.1.0"
+version = "0.1.0-dev"
 edition = "2021"
 
 [lib]
@@ -116,25 +116,133 @@ keepass-plugin-api = { path = "../keepass-rs/crates/keepass-plugin-api" }
 ```
 
 ```sh
-cargo build --release
+scripts/build --release
 ```
 
 The result is `target/release/libkeepass_rs_plugin_keepasshttp.so` — the
 file name does not matter, only that it ends in `.kpplugin` and that the
 platform's loader can open it.
 
+`scripts/build` carries the flags that remap the paths of the machine
+that built it, so that the plugin holds no path of it: a panic message
+in a user's session should not name the machine that built the plugin.
+
+`scripts/package-plugin` names it for the version and the platform it
+was built for:
+
+```sh
+scripts/package-plugin 0.1.0-dev linux-x86_64
+# keepasshttp-0.1.0-dev-linux-x86_64.kpplugin
+```
+
+That is the file the application loads, and it is the file a release
+carries.
+
 ### Depending on the API
 
 `keepass-plugin-api` is not published to crates.io. A path dependency
 works while developing against a checkout of keepass-rs; a **git
-dependency pinned to a tag** is what a released plugin should use:
+dependency pinned to a tag** is what a released plugin uses:
 
 ```toml
 keepass-plugin-api = { git = "https://github.com/pokebadgerswithspoon/keepass-rs", tag = "v0.2.0" }
 ```
 
+The tag is pinned in the manifest, beside the version it belongs with:
+
+```toml
+[package.metadata.keepasshttp]
+interface-tag = "v0.2.0"
+```
+
+`scripts/interface` reads it, rewrites the dependency to pin it, and
+says whether the tag is there:
+
+```sh
+scripts/interface current   # v0.2.0
+scripts/interface exists    # whether the tag is in keepass-rs
+scripts/interface pin       # write the dependency that pins the tag
+scripts/interface unpin     # write the path dependency back
+```
+
+A release is built against the tag the manifest names, and **fails**
+when that tag is not there: a release built against another interface
+is not the release its own tag says.
+
 The interface version is frozen, so a plugin built against any version
 from 6 up works with every later application. See `AGENTS.md`.
+
+---
+
+## The releases
+
+The version in `Cargo.toml` is a **development** version: it carries a
+`-dev` suffix, always, so that a build of the codebase is never
+mistaken for a release.
+
+```
++------------------------------------------+
+|  main        the branch work lands on    |
+|  release     the branch a release is     |
+|               prepared on                |
++------------------------------------------+
+        |                    |
+        v                    v
+   a prerelease          a release
+   per merge             per merge into
+                         the release branch
+```
+
+- **A merge into `main`** publishes a **prerelease**, marked as one.
+  Its version is the codebase's version with the commit's hash added,
+  so it sorts *before* the release it precedes, and every merge
+  publishes one of its own. It carries the plugin for Linux on x86-64
+  and the sources of the merged commit.
+
+- **A merge into `release`** publishes a **release**. Its version is
+  the codebase's version reduced to `MAJOR.MINOR.PATCH` — the `-dev`
+  suffix dropped, just clear semver — and its tag, its assets and the
+  plugin it carries all carry it. It carries the plugin for Linux on
+  x86-64, for macOS on Apple silicon and for Windows on x86-64, and
+  the sources.
+
+A release raises the version in the branch it came from: the **minor**
+by one by default, and the **major** by one when the pull request
+carries the `release:major` label. The patch stays zero.
+
+The prereleases are snapshots of one commit, superseded within hours,
+and a cleanup removes the ones that have been published for more than a
+fortnight. A release is never removed: it is what a user downloads.
+
+### The checks on a pull request
+
+Every pull request runs the project's checks: the formatting check, the
+lint check, the test suite, the specification validation and the
+specification-drift check. Each reports its own outcome, so that a
+failing check does not hide the checks after it.
+
+A pull request may also be built for one platform. The labels
+`build:linux`, `build:macos` and `build:win` ask for a build; they
+are read without regard to case, and the first one that asks wins. The
+artefact is named as a development build, and it is mentioned in a
+comment on the pull request, with the previous build's entry struck
+through when it is rebuilt.
+
+A pull request's build is a development build and never a release.
+
+### What the CI needs
+
+The application is private, so the checks cannot read it with the
+run's own token. They read it with a token of the repository's own, if
+there is one:
+
+| secret | what it is |
+| ------ | ---------- |
+| `KEEPASS_RS_TOKEN` | a token that may read `pokebadgerswithspoon/keepass-rs` |
+
+Without it the checks cannot check the application out, and the build
+cannot fetch the interface a release is pinned to. When the application
+is public, the run's own token is enough and no secret is needed.
 
 ---
 

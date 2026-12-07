@@ -1,10 +1,16 @@
 [package]
 name = "keepass-rs-plugin-keepasshttp"
-version = "0.1.0"
+version = "0.1.0-dev"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "A keepass-rs plugin that serves the KeePassHTTP protocol"
 repository = "https://github.com/pokebadgerswithspoon/keepass-rs-plugin-keepasshttp"
+
+[package.metadata.keepasshttp]
+# The keepass-rs tag a released plugin is built against. A release
+# rewrites the dependency on the interface to pin this tag, and fails
+# when the tag is not there.
+interface-tag = "v0.2.0"
 
 [lib]
 name = "keepass_rs_plugin_keepasshttp"

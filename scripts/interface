@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""The interface a released plugin is built against.
+
+The plugin depends on the interface by path while it is developed: it
+says "the interface in the checkout beside me". A release must say "the
+interface in *this* tag", or the build that produced it cannot be
+reproduced.
+
+The tag is pinned in the manifest, beside the version it belongs with:
+
+    [package.metadata.keepasshttp]
+    interface-tag = "v0.2.0"
+
+    interface current     the tag the manifest names
+    interface exists      say whether the tag is in the application
+    interface pin         write the dependency that pins the tag
+    interface unpin       write the path dependency back
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / "Cargo.toml"
+
+# The application the interface comes from.
+REPOSITORY = "https://github.com/pokebadgerswithspoon/keepass-rs"
+
+# The same application, as the API names it.
+REPOSITORY_NAME = "pokebadgerswithspoon/keepass-rs"
+
+# The dependency on the interface, and the two forms it takes.
+DEPENDENCY = "keepass-plugin-api"
+PATH_DEPENDENCY = '{ path = "../keepass-rs/crates/keepass-plugin-api" }'
+
+METADATA_SECTION = "[package.metadata.keepasshttp]"
+TAG_FIELD = re.compile(r'^interface-tag\s*=\s*"(?P<tag>[^"]*)"\s*$')
+
+
+def pinned() -> str:
+    """The tag the manifest names."""
+    lines = MANIFEST.read_text(encoding="utf-8").splitlines()
+    inside = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            inside = stripped == METADATA_SECTION
+            continue
+        if inside:
+            match = TAG_FIELD.match(stripped)
+            if match:
+                return match.group("tag")
+    raise SystemExit(f"no interface-tag in {METADATA_SECTION} of {MANIFEST}")
+
+
+def git_dependency(tag: str) -> str:
+    """The dependency that pins the tag."""
+    return f'{{ git = "{REPOSITORY}", tag = "{tag}" }}'
+
+
+def write_dependency(dependency: str) -> None:
+    """Write the dependency into the manifest."""
+    lines = MANIFEST.read_text(encoding="utf-8").splitlines(keepends=True)
+    found = False
+    for index, line in enumerate(lines):
+        if not line.startswith(DEPENDENCY):
+            continue
+        ending = "\n" if line.endswith("\n") else ""
+        lines[index] = f"{DEPENDENCY} = {dependency}{ending}"
+        found = True
+    if not found:
+        raise SystemExit(f"no dependency on {DEPENDENCY} in {MANIFEST}")
+    MANIFEST.write_text("".join(lines), encoding="utf-8")
+
+
+def exists(tag: str) -> bool:
+    """Whether the tag is in the application.
+
+    The tag is read through the API, so that the answer is the one a
+    release would act on, and so that the application may be private:
+    the API takes the token of the run, and the run's token is what
+    may read it.
+    """
+    result = subprocess.run(
+        ["gh", "api", f"repos/{REPOSITORY_NAME}/git/ref/tags/{tag}", "--silent"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode == 0:
+        return True
+    if "Not Found" in result.stderr:
+        return False
+    print(result.stderr.strip(), file=sys.stderr)
+    raise SystemExit(f"the tags of {REPOSITORY_NAME} could not be read")
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    command = argv[1]
+    tag = pinned()
+    if command == "current":
+        print(tag)
+    elif command == "exists":
+        if not exists(tag):
+            print(
+                f"the interface tag {tag} is not in {REPOSITORY}. "
+                f"Publish it there, or pin another one.",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"the interface tag {tag} is there")
+    elif command == "pin":
+        write_dependency(git_dependency(tag))
+    elif command == "unpin":
+        write_dependency(PATH_DEPENDENCY)
+    else:
+        raise SystemExit(f"not a command: {command}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

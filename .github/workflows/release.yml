@@ -1,0 +1,247 @@
+name: Release
+
+on:
+  pull_request:
+    branches: [release]
+    types: [closed]
+
+# A release is published once and is never cancelled.
+concurrency:
+  group: release-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Prepare
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          path: keepass-rs-plugin-keepasshttp
+
+      - name: The version
+        id: version
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          version=$(scripts/release-version release)
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "tag=v${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: The description
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          {
+            echo "What has changed since the last release:"
+            echo
+            scripts/release-commits
+          } > "${RUNNER_TEMP}/notes.md"
+
+  build:
+    name: ${{ matrix.platform }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+            suffix: linux-x86_64
+          - platform: macos
+            os: macos-latest
+            suffix: macos-arm64
+          - platform: windows
+            os: windows-latest
+            suffix: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          path: keepass-rs-plugin-keepasshttp
+
+      - name: The interface the plugin is built against
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          GH_TOKEN: ${{ secrets.KEEPASS_RS_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          # A release is built against the interface at a tag, and the
+          # tag has to be there: a release built against another one is
+          # not the release its own tag says.
+          scripts/interface exists
+          scripts/interface pin
+          # The application is private, so the fetch of the tag needs
+          # a token of its own.
+          git config --global \
+            url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf \
+            "https://github.com/"
+
+      - name: The toolchain and the runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS: 'C:\msys64\usr\bin\bash.exe'
+        run: |
+          # Windows builds in MSYS2 — see the next step.
+          choco install --yes --no-progress msys2
+          & $env:MSYS -lc "pacman -Syu --noconfirm"
+          & $env:MSYS -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-gcc"
+          & $env:MSYS -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-rust"
+          & $env:MSYS -lc "pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-python"
+
+      - name: The toolchain is there
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          cargo fmt --version
+          cargo clippy --version
+
+      - name: Build
+        shell: pwsh
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          MSYS: 'C:\msys64\usr\bin\bash.exe'
+          GH_TOKEN: ${{ secrets.KEEPASS_RS_TOKEN || github.token }}
+        run: |
+          if ("${{ runner.os }}" -eq "Windows") {
+            $env:MSYSTEM = "UCRT64"
+            # A login shell starts in the home directory, so the
+            # workspace is named explicitly.
+            $here = (& $env:MSYS -lc "cygpath -u '$env:GITHUB_WORKSPACE'")
+            $here = ($here | Select-Object -Last 1).Trim()
+            # MSYS2 has a home of its own, so the token is given to
+            # the git that fetches the tag.
+            & $env:MSYS -lc "git config --global url.https://x-access-token:$env:GH_TOKEN@github.com/.insteadOf https://github.com/"
+            & $env:MSYS -lc "cd '$here/keepass-rs-plugin-keepasshttp' && cargo fetch && scripts/build --release"
+          } else {
+            cargo fetch
+            scripts/build --release
+          }
+
+      - name: Package
+        shell: pwsh
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          MSYS: 'C:\msys64\usr\bin\bash.exe'
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          if ("${{ runner.os }}" -eq "Windows") {
+            $env:MSYSTEM = "UCRT64"
+            $here = (& $env:MSYS -lc "cygpath -u '$env:GITHUB_WORKSPACE'")
+            $here = ($here | Select-Object -Last 1).Trim()
+            & $env:MSYS -lc "cd '$here/keepass-rs-plugin-keepasshttp' && scripts/package-plugin $env:VERSION $env:SUFFIX"
+          } else {
+            scripts/package-plugin "$env:VERSION" "$env:SUFFIX"
+          }
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: keepasshttp-${{ needs.prepare.outputs.version }}-${{ matrix.suffix }}
+          path: keepass-rs-plugin-keepasshttp/dist/*.kpplugin
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          path: keepass-rs-plugin-keepasshttp
+
+      - name: The description
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          {
+            echo "What has changed since the last release:"
+            echo
+            scripts/release-commits
+          } > "${RUNNER_TEMP}/notes.md"
+
+      - name: Download the packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: The sources
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: scripts/package-sources "${VERSION}"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" \
+            --title "keepasshttp ${VERSION}" \
+            --notes-file "${RUNNER_TEMP}/notes.md" \
+            dist/*.kpplugin dist/*.tar.gz
+
+  bump:
+    name: Bump the version
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the source branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          path: keepass-rs-plugin-keepasshttp
+
+      - name: Bump the version
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          SOURCE_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          labels=$(printf '%s' "${LABELS}" | tr '[:upper:]' '[:lower:]')
+          bump=minor
+          if printf '%s' "${LABELS}" | grep -q '"release:major"'; then
+            bump=major
+          fi
+          next=$(scripts/release-version bump "${bump}")
+          scripts/release-version set "${next}"
+          cargo metadata --format-version 1 > /dev/null
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore: bump the version to ${next}"
+          git push origin "HEAD:${SOURCE_BRANCH}"
