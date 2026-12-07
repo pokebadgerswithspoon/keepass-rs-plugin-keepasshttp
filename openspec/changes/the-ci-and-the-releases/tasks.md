@@ -50,10 +50,16 @@
 ## 8. The stale prereleases
 
 - [x] 8.1 Write `scripts/prerelease-cleanup`, which finds the prereleases published more than a fortnight ago and removes each with its tag, keeping the drafts and the releases — verify with `--dry-run` that it lists exactly those prereleases and nothing else, and that it refuses to remove a release or a draft.
-- [ ] 8.2 Write `.github/workflows/prerelease-cleanup.yml`, which runs the cleanup every day and can be run by hand — verify by starting the workflow by hand, and seeing the removals the dry run named.
+- [x] 8.2 Write `.github/workflows/prerelease-cleanup.yml`, which runs the cleanup every day and can be run by hand — verify by starting the workflow by hand, and seeing the removals the dry run named.
 
 ## Workflow follow-up
 
+- The checks, the build and the prerelease need a token that may read
+  the application, which is private: put it in the repository's secrets
+  under the name `KEEPASS_RS_TOKEN`. Until it is there, every run
+  fails at "Check out the application".
+- The first release waits for keepass-rs to publish the tag the
+  manifest pins, `v0.2.0`. The release workflow says so by name.
 - Plan the Debian package of the plugin, once keepass-rs's
   `the-application-looks-for-plugins-in-a-system-folder` change has
   shipped: a `package-deb` script that installs the `.kpplugin` into
