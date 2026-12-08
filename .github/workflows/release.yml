@@ -154,11 +154,39 @@ jobs:
             scripts/package-plugin "$env:VERSION" "$env:SUFFIX"
           }
 
+      - name: Package the Debian package
+        if: matrix.platform == 'linux'
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: scripts/package-deb "$env:VERSION" "$env:SUFFIX"
+
+      - name: The package holds the plugin where the application looks
+        if: matrix.platform == 'linux'
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: |
+          set -euo pipefail
+          # The package is not installed: the application it depends on
+          # is not released yet, and the package manager would refuse
+          # it. What is checked is what the package holds.
+          dpkg-deb --contents dist/*.deb \
+            | grep -q "usr/share/keepass-rs/plugins/keepasshttp.kpplugin"
+          # And the folder it installs into is the system's own: it is
+          # not writable by anybody else, because a person who could
+          # write a file into it could plant a plugin.
+          dpkg-deb --contents dist/*.deb \
+            | grep -q "^drwxr-xr-x root/root .*usr/share/keepass-rs/plugins/$"
+
       - name: Upload the package
         uses: actions/upload-artifact@v4
         with:
           name: keepasshttp-${{ needs.prepare.outputs.version }}-${{ matrix.suffix }}
-          path: keepass-rs-plugin-keepasshttp/dist/*.kpplugin
+          path: |
+            keepass-rs-plugin-keepasshttp/dist/*.kpplugin
+            keepass-rs-plugin-keepasshttp/dist/*.deb
           if-no-files-found: error
 
   publish:
@@ -209,7 +237,7 @@ jobs:
           gh release create "${TAG}" \
             --title "keepasshttp ${VERSION}" \
             --notes-file "${RUNNER_TEMP}/notes.md" \
-            dist/*.kpplugin dist/*.tar.gz
+            dist/*.kpplugin dist/*.tar.gz dist/*.deb
 
   bump:
     name: Bump the version

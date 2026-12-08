@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Build the Debian package of the plugin.
+#
+# usage: package-deb <version> <suffix> [output-directory]
+#
+# The package holds one file: the plugin, in the folder the
+# application looks in for the plugins the system's own packages
+# install. The package is Debian's, and it is made where the plugin
+# for Linux is built.
+#
+# The version is the version of the build the package is made from,
+# and the suffix is the platform the plugin was built for:
+#
+#   keepass-rs-plugin-keepasshttp_0.1.0-1_amd64.deb
+#
+# The plugin is expected in dist/, named the way the release names it:
+# keepasshttp-<version>-<suffix>.kpplugin.
+
+set -euo pipefail
+
+if [ "$#" -lt 2 ]; then
+    echo "usage: package-deb <version> <suffix> [output-directory]" >&2
+    exit 2
+fi
+
+version="$1"
+suffix="$2"
+out="${3:-dist}"
+
+# The Debian version is the upstream version and the packaging
+# revision behind it. The '-' of a pre-release version becomes a '~',
+# which sorts before everything else: a revision that begins with
+# letters sorts *after* the release's '1', and the package of a
+# prerelease would then look newer than the release it precedes.
+tilde='~'
+upstream="${version/-/$tilde}"
+debian_version="${upstream}-1"
+architecture="$(dpkg --print-architecture)"
+
+# The plugin the package holds.
+plugin="dist/keepasshttp-${version}-${suffix}.kpplugin"
+if [ ! -f "${plugin}" ]; then
+    echo "no ${plugin}" >&2
+    exit 1
+fi
+
+tree="${out}/deb"
+pkg="${tree}/pkg"
+rm -rf "${tree}"
+mkdir -p "${pkg}/DEBIAN"
+
+# The plugin, where the application looks for the plugins the
+# system's own packages install. The folder is created by the
+# package, and it is the system's own: a person who could write a
+# file into it could plant a plugin that reads another person's
+# credentials.
+install="${pkg}/usr/share/keepass-rs/plugins"
+mkdir -p "${install}"
+cp "${plugin}" "${install}/keepasshttp.kpplugin"
+
+# A plugin that carries the path of the machine that built it is not
+# packaged. The path says where the maintainer builds, and a package
+# that carries it tells every user of it where to write to.
+#
+# The roots are the ones the build remaps: the cargo home the crates
+# came from, the plugin's own tree, and the application beside it --
+# the plugin is built against the interface there, and that path is in
+# the plugin too. The cargo home is looked for in its default shape
+# as well, so that a plugin built with a cargo home of its own is
+# caught too.
+cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
+roots=("${cargo_home}" "${PWD}" "/.cargo/")
+if [ -d "../keepass-rs" ]; then
+    roots+=("$(cd ../keepass-rs && pwd)")
+fi
+for root in "${roots[@]}"; do
+    if grep -a -q -F -- "${root}" "${plugin}"; then
+        echo "${plugin} carries the path of the machine" >&2
+        echo "that built it. Build the plugin with scripts/build" >&2
+        echo "--release, which remaps the paths of the building" >&2
+        echo "machine." >&2
+        exit 1
+    fi
+done
+
+# The files in a package are the system's own, whoever built it: the
+# permissions of the files in the working tree are the ones of the
+# repository's checkout, and are not the ones of a package.
+chmod 755 "${pkg}/usr" "${pkg}/usr/share" "${pkg}/usr/share/keepass-rs" \
+    "${install}"
+chmod 644 "${install}/keepasshttp.kpplugin"
+
+# The metadata is in the repository, so that it is reviewable; the
+# version and the architecture are filled in here.
+sed -e "s/@VERSION@/${debian_version}/g" \
+    -e "s/@ARCHITECTURE@/${architecture}/g" \
+    contrib/keepass-rs-plugin-keepasshttp.control > "${pkg}/DEBIAN/control"
+chmod 644 "${pkg}/DEBIAN/control"
+
+mkdir -p "${out}"
+# The files in a package are the system's own, whoever built it.
+dpkg-deb --root-owner-group --build "${pkg}" \
+    "${out}/keepass-rs-plugin-keepasshttp_${debian_version}_${architecture}.deb"
+
+rm -rf "${tree}"
+echo "keepass-rs-plugin-keepasshttp_${debian_version}_${architecture}.deb"

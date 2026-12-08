@@ -1,0 +1,22 @@
+Package: keepass-rs-plugin-keepasshttp
+Version: @VERSION@
+Architecture: @ARCHITECTURE@
+Section: utils
+Priority: optional
+Maintainer: keepass-rs maintainers <6481705+pokebadgerswithspoon@users.noreply.github.com>
+Homepage: https://github.com/pokebadgerswithspoon/keepass-rs-plugin-keepasshttp
+Depends: keepass-rs (>= 0.3.0)
+Description: A keepass-rs plugin that serves the KeePassHTTP protocol
+ The plugin serves the KeePassHTTP protocol: a browser extension asks
+ the open database for the credentials of a site, over HTTP, on the
+ machine's own loopback interface.
+ .
+ The package installs the plugin into the folder the application looks
+ in for the plugins the system's own packages install, so that a
+ plugin is found without being copied there by hand.
+ .
+ The package depends on the application, because the application is
+ what finds the plugin. It depends on 0.3.0 and later, which is where
+ the application began to look in that folder.
+ .
+ Bugs are reported at https://github.com/pokebadgerswithspoon/keepass-rs-plugin-keepasshttp/issues

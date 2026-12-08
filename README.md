@@ -138,6 +138,39 @@ scripts/package-plugin 0.1.0-dev linux-x86_64
 That is the file the application loads, and it is the file a release
 carries.
 
+### The Debian package
+
+The plugin is a Debian package as well, so that it is installed and
+upgraded by the system's own package manager instead of being copied
+into a folder by hand. `scripts/package-deb` makes it:
+
+```sh
+scripts/package-deb 0.1.0-dev linux-x86_64
+# keepass-rs-plugin-keepasshttp_0.1.0~dev-1_amd64.deb
+```
+
+The package holds one file: the plugin, in
+`/usr/share/keepass-rs/plugins/keepasshttp.kpplugin` — the folder the
+application looks in for the plugins the system's own packages install.
+The file is named without the version, because the version is in the
+package's own name.
+
+The package depends on the application, `keepass-rs (>= 0.3.0)`, and
+that is not a formality: the application is what finds the plugin, and
+0.3.0 is where it began to look in that folder. A package that
+depended on nothing would install on a machine whose application never
+looks there, and the plugin would sit in the folder doing nothing.
+
+The folder is the system's own: the package creates it, and it is not
+writable by anybody else. A plugin in it runs in the application's
+process and can read the configuration file, which holds the stored
+credentials — so a person who could write a file into that folder
+could plant a plugin that reads another person's credentials.
+
+The package is made of a plugin that carries no path of the machine
+that built it. `scripts/build` remaps those paths, and the packaging
+refuses to make a package of a plugin that carries one.
+
 ### Depending on the API
 
 `keepass-plugin-api` is not published to crates.io. A path dependency
@@ -203,8 +236,8 @@ mistaken for a release.
   the codebase's version reduced to `MAJOR.MINOR.PATCH` — the `-dev`
   suffix dropped, just clear semver — and its tag, its assets and the
   plugin it carries all carry it. It carries the plugin for Linux on
-  x86-64, for macOS on Apple silicon and for Windows on x86-64, and
-  the sources.
+  x86-64, for macOS on Apple silicon and for Windows on x86-64, the
+  Debian package of the plugin for Linux, and the sources.
 
 A release raises the version in the branch it came from: the **minor**
 by one by default, and the **major** by one when the pull request
@@ -255,6 +288,25 @@ keepass-rs loads a plugin from a folder, and the file has to end in
 2. the `plugins` key in the configuration file;
 3. `./plugins`, relative to the working directory.
 
+### From the Debian package
+
+The package installs the plugin where the application looks for the
+plugins the system's own packages install, and it depends on the
+application:
+
+```sh
+sudo apt install keepass-rs-plugin-keepasshttp
+```
+
+The plugin ends up in `/usr/share/keepass-rs/plugins/`, and the
+application finds it there without being told where it is. Nothing has
+to be copied and nothing has to be configured.
+
+### By hand
+
+A plugin can also be copied into a folder of the user's own, and the
+application pointed at it:
+
 ```sh
 mkdir -p ~/.local/share/keepass-rs/plugins
 cp target/release/libkeepass_rs_plugin_keepasshttp.so \
@@ -266,6 +318,10 @@ Then point the configuration file at that folder:
 ```json
 { "plugin_dir": "/home/you/.local/share/keepass-rs/plugins" }
 ```
+
+A plugin in the user's own folder is searched before the system's own,
+so a copy that was put there by hand is the one that is used — and the
+packaged one is reported as a copy that was not needed.
 
 `kp plugins` lists what was found, what loaded, and why the others did
 not:
