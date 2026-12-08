@@ -60,6 +60,17 @@
   fails at "Check out the application".
 - The first release waits for keepass-rs to publish the tag the
   manifest pins, `v0.2.0`. The release workflow says so by name.
+- The application is private, and **a private repository cannot use
+  the hosted macOS runners**: its own release workflow's macOS leg
+  never gets a runner, and the release is not published until it
+  does. Making the application public would settle that and the token
+  above together, and the plugin's own repository is public already,
+  so its macOS build is not affected.
+- The specification-drift check dates an archived change by the last
+  commit that touched it, so a squash of many commits into a branch
+  that lacked them dates them all to the squash, and the check then
+  believes an old delta is the newest. It matters for a branch that
+  takes a large squash; the application's release branch took one.
 - Plan the Debian package of the plugin, once keepass-rs's
   `the-application-looks-for-plugins-in-a-system-folder` change has
   shipped: a `package-deb` script that installs the `.kpplugin` into
