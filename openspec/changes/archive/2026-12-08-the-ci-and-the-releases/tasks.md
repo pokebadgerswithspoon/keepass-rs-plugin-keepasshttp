@@ -30,20 +30,20 @@
 ## 5. The build a pull request asks for
 
 - [x] 5.1 Add the platform selection to the pull request workflow: the labels `build:linux`, `build:macos` and `build:win`, read without regard to case and in that order, with the run saying which platform it chose and naming the labels when it chose none — verify by labelling a pull request with `build:macOS` and reading what the run said.
-- [ ] 5.2 Add the build job, which runs on the runner for the chosen platform, needs the checks to have passed, and uploads an artefact named for the version and the platform — verify by labelling a pull request, and by downloading the artefact it produced.
-- [ ] 5.3 Write `scripts/pr-build-comment`, which keeps the pull request's build comment up to date and strikes the previous build's entry through — verify by rebuilding, and seeing one comment with the earlier entry struck through and the new one added.
+- [x] 5.2 Add the build job, which runs on the runner for the chosen platform, needs the checks to have passed, and uploads an artefact named for the version and the platform — verify by labelling a pull request, and by downloading the artefact it produced.
+- [x] 5.3 Write `scripts/pr-build-comment`, which keeps the pull request's build comment up to date and strikes the previous build's entry through — verify by rebuilding, and seeing one comment with the earlier entry struck through and the new one added.
 - [x] 5.4 Document the labels in `README.md` — what each one asks for, and that a pull request's build is a development build and never a release — verify by reading the section back against the workflow.
 
 ## 6. The prerelease
 
 - [x] 6.1 Write `scripts/release-commits`, which lists the commits between the previous release and here — verify that it lists the commits since the last tag carrying a plain version, and that it lists every commit when there is no such tag.
-- [ ] 6.2 Write `.github/workflows/prerelease.yml`, which publishes a prerelease when a pull request is merged into `main`, carrying the plugin for Linux and the sources — verify by merging a pull request, and seeing a prerelease published, marked as one, with the plugin and the sources attached.
-- [ ] 6.3 Check that a push to `main` and a pull request closed without a merge publish nothing — verify by pushing a commit straight to `main`, and by closing a pull request, and seeing that no release appeared either time.
+- [x] 6.2 Write `.github/workflows/prerelease.yml`, which publishes a prerelease when a pull request is merged into `main`, carrying the plugin for Linux and the sources — verify by merging a pull request, and seeing a prerelease published, marked as one, with the plugin and the sources attached.
+- [x] 6.3 Check that a push to `main` and a pull request closed without a merge publish nothing — verify by pushing a commit straight to `main`, and by closing a pull request, and seeing that no release appeared either time.
 
 ## 7. The release
 
-- [ ] 7.1 Write `.github/workflows/release.yml`, which prepares the version, builds the plugin for Linux, macOS and Windows against the pinned interface, packages it, and publishes the release with the sources and the tag `vX.Y.Z` — verify by merging into `release`, and seeing a release carrying three plugins, the sources and the tag.
-- [ ] 7.2 Add the version bump to the release workflow: the minor raised by one by default, the major when the pull request carries `release:major`, the patch zeroed and the development suffix kept, committed to the source branch and pushed — verify that the source branch carries the bumped version after a release, and that the bump commit touches `Cargo.toml` and nothing else.
+- [x] 7.1 Write `.github/workflows/release.yml`, which prepares the version, builds the plugin for Linux, macOS and Windows against the pinned interface, packages it, and publishes the release with the sources and the tag `vX.Y.Z` — verify by merging into `release`, and seeing a release carrying three plugins, the sources and the tag.
+- [x] 7.2 Add the version bump to the release workflow: the minor raised by one by default, the major when the pull request carries `release:major`, the patch zeroed and the development suffix kept, committed to the source branch and pushed — verify that the source branch carries the bumped version after a release, and that the bump commit touches `Cargo.toml` and nothing else.
 - [x] 7.3 Make the release fail with a message naming the interface tag when that tag is not there — verify by pinning a tag that does not exist, and seeing the release fail with the tag in the message.
 - [x] 7.4 Document the release in `README.md` — the branches, the version scheme, the tag, the pinned interface, and how a release is cut — verify by reading the section back against the two workflows.
 
@@ -77,5 +77,7 @@
   `the-application-looks-for-plugins-in-a-system-folder` change has
   shipped: a `package-deb` script that installs the `.kpplugin` into
   `/usr/share/keepass-rs/plugins`, and a release that carries it.
+  **Done** — the `the-plugin-is-a-debian-package` change did it, and
+  the release workflow carries the package.
 - Archive the change after the project's review requirements are satisfied.
 - Verify the archived result.
