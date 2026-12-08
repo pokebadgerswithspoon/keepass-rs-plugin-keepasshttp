@@ -243,18 +243,44 @@ def archive_order() -> dict[str, float]:
         path = os.path.join(ARCHIVE_DIR, name)
         if not os.path.isdir(path):
             continue
-        try:
-            out = subprocess.run(
-                ["git", "log", "-1", "--format=%ct", "--", path],
-                cwd=REPO_ROOT,
-                capture_output=True,
-                text=True,
-                check=False,
-            ).stdout.strip()
-        except OSError:
-            out = ""
+        # The commit that *archived* the change, and not the last one
+        # that touched it: a note written into an archived change, or
+        # a branch that took a large squash, would otherwise date the
+        # change to that moment and make an old delta the newest one.
+        # The archive's own metadata is what the archiving commit
+        # added, so it is what says when the change was archived.
+        #
+        # An archive with no metadata — one archived before the
+        # metadata was written — falls back to the commit that added
+        # the folder itself, which is the same commit.
+        marker = os.path.join(path, ".openspec.yaml")
+        out = _added_at(marker)
+        if not out:
+            out = _added_at(path)
         ranks[name] = int(out) if out.isdigit() else math.inf
     return ranks
+
+
+def _added_at(path: str) -> str:
+    """The commit date of the commit that added a path."""
+    try:
+        return subprocess.run(
+            [
+                "git",
+                "log",
+                "-1",
+                "--diff-filter=A",
+                "--format=%ct",
+                "--",
+                path,
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+    except OSError:
+        return ""
 
 
 ALLOWLIST_PATH = os.path.join(REPO_ROOT, "openspec", "spec-sync-allowlist.txt")
