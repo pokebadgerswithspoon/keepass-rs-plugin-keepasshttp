@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "keepass-plugin-api"
-version = "0.2.0-dev"
+version = "0.3.0-dev"
 
 [[package]]
 name = "keepass-rs-plugin-keepasshttp"
