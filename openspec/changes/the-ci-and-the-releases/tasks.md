@@ -58,14 +58,16 @@
   the application, which is private: put it in the repository's secrets
   under the name `KEEPASS_RS_TOKEN`. Until it is there, every run
   fails at "Check out the application".
-- The first release waits for keepass-rs to publish the tag the
-  manifest pins, `v0.2.0`. The release workflow says so by name.
-- The application is private, and **a private repository cannot use
-  the hosted macOS runners**: its own release workflow's macOS leg
-  never gets a runner, and the release is not published until it
-  does. Making the application public would settle that and the token
-  above together, and the plugin's own repository is public already,
-  so its macOS build is not affected.
+- The first release was built against keepass-rs's `v0.2.0`, which
+  the application published on the eighth of December. The release
+  workflow says by name which tag it is looking for, and fails when
+  that tag is not there.
+- The hosted macOS runners are scarce, and a job that asks for one
+  may sit for a quarter of an hour and be cancelled without ever
+  reaching a runner. The application's own release was held up by it
+  once, and published on the next attempt. The plugin's own repository
+  is public, so its macOS build is not held up in that way, but a
+  release that waits for one should expect to wait.
 - The specification-drift check dates an archived change by the last
   commit that touched it, so a squash of many commits into a branch
   that lacked them dates them all to the squash, and the check then
