@@ -20,13 +20,18 @@ Two repositories, and the difference matters:
 
 ## The branches
 
-- **`main`** is the branch the work is merged into.
-- **`release`** is the branch a release is prepared on.
+- **`main`** is the branch the work is merged into, and the branch a
+  release is made from. There is no other branch.
 
-A merge into the main branch publishes a **prerelease**, and a merge
-into the release branch publishes a **release**. A push to the main
+A merge into the main branch publishes a **prerelease**, and a job
+that is started by hand publishes a **release**. A push to the main
 branch publishes neither: a prerelease is published for a merge, and a
 merge is a pull request that was merged.
+
+A release leaves two commits on the main branch: the first carries the
+released version and is the commit the release's tag points at, and the
+second carries the next development version. How the version moves on
+is chosen when the job is started.
 
 The version in `Cargo.toml` is a **development** version: it carries a
 `-dev` suffix, so that a build of the codebase is never mistaken for a
@@ -58,7 +63,7 @@ Three rules follow, and they are not negotiable:
 
 ## The interface's version
 
-The interface version is **8**, and its *shape* is **frozen**:
+The interface version is **10**, and its *shape* is **frozen**:
 
 - the *shape* of every table that crosses the boundary is fixed — the
   size, the offsets, the order of the fields;
@@ -70,7 +75,7 @@ The interface version is **8**, and its *shape* is **frozen**:
   freeze — but it **loads** a plugin built against a *later* version, and
   that plugin simply finds the capabilities it wants absent.
 
-So a plugin built against version 8 keeps working when the interface
+So a plugin built against version 10 keeps working when the interface
 grows. That is the promise the interface makes, and it is why the plugin
 does not have to be rebuilt for every new feature of the application.
 
@@ -84,6 +89,11 @@ the version goes up, and every existing plugin keeps working.
 The database's identity, a notification, the creation of a group, and a
 write that says how a value is to be held are four capabilities the
 interface grew that way, and the plugin uses all four.
+
+Version 9 named the registry — the slot that hands a capability's table
+over — and version 10 named three capabilities that are reached through
+it: the plugin's panel, the host's surface and the host's selection.
+The plugin uses none of them.
 
 Until then, work around the gap and say so in a comment. Do not fork the
 interface, and do not reach around it.

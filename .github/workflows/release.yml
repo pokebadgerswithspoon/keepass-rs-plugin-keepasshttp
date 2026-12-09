@@ -1,13 +1,28 @@
 name: Release
 
 on:
-  pull_request:
-    branches: [release]
-    types: [closed]
+  # A release is made by hand: it is the project's own decision when
+  # one happens, and the job says how big it is.
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: >
+          How the version moves on after this release. The default raises the
+          minor, unless the version already carries a patch — then the patch
+          is raised and the minor is left alone. The others raise what they
+          name, whatever the version carries.
+        type: choice
+        options:
+          - default
+          - bump patch
+          - bump minor
+          - bump major
+        default: default
 
-# A release is published once and is never cancelled.
+# A release is published once and is never cancelled. Two releases at
+# once would fight over the branch and the tag.
 concurrency:
-  group: release-${{ github.event.pull_request.number }}
+  group: release
   cancel-in-progress: false
 
 permissions:
@@ -16,43 +31,46 @@ permissions:
 jobs:
   prepare:
     name: Prepare
-    if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.versions.outputs.commit }}
+      version: ${{ steps.versions.outputs.version }}
+      next: ${{ steps.versions.outputs.next }}
+      tag: ${{ steps.versions.outputs.tag }}
     steps:
       - name: Check out the plugin
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          # The release is of the main branch, whatever branch the
+          # workflow was started from: the dropdown offers every
+          # branch, and a release of a branch of somebody's own would
+          # be a release of something else.
+          ref: main
           path: keepass-rs-plugin-keepasshttp
 
-      - name: The version
-        id: version
+      - name: The versions
+        id: versions
         shell: bash
         working-directory: keepass-rs-plugin-keepasshttp
         run: |
           set -euo pipefail
+          # The commit the release is made from, and the two versions
+          # it carries: the released one, and the development one that
+          # follows it.
+          commit=$(git rev-parse HEAD)
           version=$(scripts/release-version release)
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "tag=v${version}" >> "${GITHUB_OUTPUT}"
-
-      - name: The description
-        shell: bash
-        working-directory: keepass-rs-plugin-keepasshttp
-        run: |
-          set -euo pipefail
+          next=$(scripts/release-version next "${{ inputs.bump }}")
           {
-            echo "What has changed since the last release:"
-            echo
-            scripts/release-commits
-          } > "${RUNNER_TEMP}/notes.md"
+            echo "commit=${commit}"
+            echo "version=${version}"
+            echo "next=${next}"
+            echo "tag=v${version}"
+          } >> "${GITHUB_OUTPUT}"
 
   build:
     name: ${{ matrix.platform }}
-    needs: prepare
+    needs: [prepare]
     strategy:
       fail-fast: false
       matrix:
@@ -72,7 +90,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          # The commit the release is made from, and not the branch's
+          # tip: the build is of the release, and the release is of
+          # this commit.
+          ref: ${{ needs.prepare.outputs.commit }}
           path: keepass-rs-plugin-keepasshttp
 
       - name: The interface the plugin is built against
@@ -115,6 +136,26 @@ jobs:
           cargo fmt --version
           cargo clippy --version
 
+      - name: The release's version
+        shell: pwsh
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          MSYS: 'C:\msys64\usr\bin\bash.exe'
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          # The plugin the release carries is built with the release's
+          # own version, so that it says which release it was built
+          # from.
+          if ("${{ runner.os }}" -eq "Windows") {
+            $env:MSYSTEM = "UCRT64"
+            $here = (& $env:MSYS -lc "cygpath -u '$env:GITHUB_WORKSPACE'")
+            $here = ($here | Select-Object -Last 1).Trim()
+            & $env:MSYS -lc "cd '$here/keepass-rs-plugin-keepasshttp' && scripts/release-version set $env:VERSION"
+          } else {
+            scripts/release-version set "$env:VERSION"
+          }
+
       - name: Build
         shell: pwsh
         working-directory: keepass-rs-plugin-keepasshttp
@@ -122,6 +163,7 @@ jobs:
           MSYS: 'C:\msys64\usr\bin\bash.exe'
           GH_TOKEN: ${{ secrets.KEEPASS_RS_TOKEN || github.token }}
         run: |
+          $ErrorActionPreference = "Stop"
           if ("${{ runner.os }}" -eq "Windows") {
             $env:MSYSTEM = "UCRT64"
             # A login shell starts in the home directory, so the
@@ -145,8 +187,9 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           SUFFIX: ${{ matrix.suffix }}
         run: |
+          $ErrorActionPreference = "Stop"
           if ("${{ runner.os }}" -eq "Windows") {
-            $env:MSYSTEM = "UCRT64"
+            $env:MYSTEM = "UCRT64"
             $here = (& $env:MSYS -lc "cygpath -u '$env:GITHUB_WORKSPACE'")
             $here = ($here | Select-Object -Last 1).Trim()
             & $env:MSYS -lc "cd '$here/keepass-rs-plugin-keepasshttp' && scripts/package-plugin $env:VERSION $env:SUFFIX"
@@ -176,7 +219,7 @@ jobs:
             | grep -q "usr/share/keepass-rs/plugins/keepasshttp.kpplugin"
           # And the folder it installs into is the system's own: it is
           # not writable by anybody else, because a person who could
-          # write a file into it could plant a plugin.
+          # write a file into that folder could plant a plugin.
           dpkg-deb --contents dist/*.deb \
             | grep -q "^drwxr-xr-x root/root .*usr/share/keepass-rs/plugins/$"
 
@@ -198,8 +241,24 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          # The commit the release is made from, and not the branch's
+          # tip: the build is of the release, and the release is of
+          # this commit.
+          ref: ${{ needs.prepare.outputs.commit }}
           path: keepass-rs-plugin-keepasshttp
+
+      - name: Check out the application
+        # The plugin depends on the interface by path, so the
+        # application has to be beside it: the lock file records the
+        # package's own version, and refreshing it resolves the
+        # dependency graph. The application is private, so the run's
+        # token cannot read it: a token of the repository's own is
+        # used when there is one.
+        uses: actions/checkout@v4
+        with:
+          repository: pokebadgerswithspoon/keepass-rs
+          path: keepass-rs
+          token: ${{ secrets.KEEPASS_RS_TOKEN || github.token }}
 
       - name: The description
         shell: bash
@@ -215,15 +274,60 @@ jobs:
       - name: Download the packages
         uses: actions/download-artifact@v4
         with:
-          path: dist
+          # The artefacts are downloaded into the plugin's own dist
+          # folder, which is where the sources are packaged and where
+          # the release is published from: the release carries the
+          # plugin files, the package and the sources, and they are
+          # all in one place.
+          path: keepass-rs-plugin-keepasshttp/dist
           merge-multiple: true
 
-      - name: The sources
+      - name: The release's commits
         shell: bash
         working-directory: keepass-rs-plugin-keepasshttp
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-        run: scripts/package-sources "${VERSION}"
+          NEXT: ${{ needs.prepare.outputs.next }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # The release's own commit: it carries the released version,
+          # and it is the commit the release is built from and the
+          # commit the tag points at.
+          scripts/release-version set "${VERSION}"
+          cargo metadata --format-version 1 > /dev/null
+          git add Cargo.toml Cargo.lock
+          git commit -m "release: v${VERSION}"
+
+          # The sources are the ones of the release's commit, so the
+          # archive is made before the commit that follows it.
+          scripts/package-sources "${VERSION}"
+
+          # And the commit that leaves the main branch on the next
+          # development version.
+          scripts/release-version set "${NEXT}"
+          cargo metadata --format-version 1 > /dev/null
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore: bump the version to ${NEXT}"
+
+          # The tag is on the release's commit, and it carries the
+          # release's description.
+          git tag -a "${TAG}" -F "${RUNNER_TEMP}/notes.md" HEAD~1
+
+      - name: Push the branch and the tag
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The branch and the tag in one transaction: either both are
+          # updated or neither is, and a release never leaves a tag
+          # behind that the branch does not carry.
+          git push --atomic origin HEAD:main "refs/tags/${TAG}:refs/tags/${TAG}"
 
       - name: Publish
         env:
@@ -234,42 +338,11 @@ jobs:
         working-directory: keepass-rs-plugin-keepasshttp
         run: |
           set -euo pipefail
+          # The release is published for the tag that is already there:
+          # the job does not make a tag of its own, and it publishes
+          # nothing when that tag is not on the remote.
           gh release create "${TAG}" \
             --title "keepasshttp ${VERSION}" \
-            --notes-file "${RUNNER_TEMP}/notes.md" \
+            --notes-from-tag \
+            --verify-tag \
             dist/*.kpplugin dist/*.tar.gz dist/*.deb
-
-  bump:
-    name: Bump the version
-    needs: publish
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out the source branch
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          path: keepass-rs-plugin-keepasshttp
-
-      - name: Bump the version
-        shell: bash
-        working-directory: keepass-rs-plugin-keepasshttp
-        env:
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-          SOURCE_BRANCH: ${{ github.event.pull_request.head.ref }}
-        run: |
-          set -euo pipefail
-          labels=$(printf '%s' "${LABELS}" | tr '[:upper:]' '[:lower:]')
-          bump=minor
-          if printf '%s' "${LABELS}" | grep -q '"release:major"'; then
-            bump=major
-          fi
-          next=$(scripts/release-version bump "${bump}")
-          scripts/release-version set "${next}"
-          cargo metadata --format-version 1 > /dev/null
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock
-          git commit -m "chore: bump the version to ${next}"
-          git push origin "HEAD:${SOURCE_BRANCH}"

@@ -9,8 +9,11 @@ release. Only the release drops the suffix.
     release-version release             the version a release carries
     release-version build HASH          the version a build of a commit carries
     release-version prerelease HASH     the version a prerelease carries
-    release-version bump minor|major    the version a bump writes
-    release-version set VERSION         write a version into the manifest
+    release-version bump minor|major|patch    the version a bump writes
+    release-version next default|bump patch|bump minor|bump major
+                                               the version that follows this one
+    release-version set VERSION                write a version into the manifest
+    release-version test                       check the version rules
 
 The version is read from `[package]` in `Cargo.toml`.
 """
@@ -31,6 +34,9 @@ VERSION = re.compile(
     r"(?:-(?P<pre>[0-9A-Za-z.-]+))?"
     r"(?:\+(?P<build>[0-9A-Za-z.-]+))?$"
 )
+
+# The suffix a development version carries.
+DEVELOPMENT = "-dev"
 
 
 def _section_lines() -> list[tuple[int, str]]:
@@ -94,9 +100,17 @@ def prerelease(version: str, commit: str) -> str:
 def bump(version: str, kind: str) -> str:
     """The version a bump writes.
 
-    The minor or the major is raised, the parts below it are zeroed,
-    and the development suffix is kept: the branch the bump lands on
-    stays a development branch.
+    The minor, the major or the patch is raised, the parts below it are
+    zeroed, and the development suffix is put on: the branch the bump
+    lands on stays a development branch.
+
+    The suffix is the development one whatever the version it is given
+    carries. A released version carries none, and a version that
+    carries a commit's hash carries a hash that is not the hash of the
+    commit the bump makes.
+
+    A patch is raised on its own, and the minor and the major are
+    left where they are.
     """
     parts = parse(version)
     major = int(parts["major"])
@@ -106,11 +120,34 @@ def bump(version: str, kind: str) -> str:
         major, minor, patch = major + 1, 0, 0
     elif kind == "minor":
         minor, patch = minor + 1, 0
+    elif kind == "patch":
+        patch = patch + 1
     else:
         raise SystemExit(f"not a bump: {kind}")
-    pre = parts["pre"]
-    suffix = f"-{pre}" if pre else ""
-    return f"{major}.{minor}.{patch}{suffix}"
+    return f"{major}.{minor}.{patch}{DEVELOPMENT}"
+
+
+def following(version: str, kind: str) -> str:
+    """The version that follows this one.
+
+    The default is the minor, unless the version already carries a
+    patch: a version that carries one is on a patch line, and the
+    patch is raised and the minor is left alone.
+
+    A bump asked for by name raises what it names, whatever the
+    version carries.
+    """
+    if kind == "default":
+        parts = parse(version)
+        return bump(version, "patch" if int(parts["patch"]) else "minor")
+    sizes = {
+        "bump patch": "patch",
+        "bump minor": "minor",
+        "bump major": "major",
+    }
+    if kind not in sizes:
+        raise SystemExit(f"not a choice: {kind}")
+    return bump(version, sizes[kind])
 
 
 VERSION_FIELD = re.compile(r'version = "[^"]*"')
@@ -138,6 +175,118 @@ def write(version: str) -> None:
     MANIFEST.write_text("".join(lines), encoding="utf-8")
 
 
+def test() -> int:
+    """The version rules, checked.
+
+    The release and the prerelease are both made out of these rules,
+    and a rule that is only written down is right only by accident.
+    """
+    cases = [
+        ("a release drops the development suffix", release("0.3.0-dev"), "0.3.0"),
+        ("a release of a released version is itself", release("0.3.0"), "0.3.0"),
+        (
+            "a release drops a prerelease's hash",
+            release("0.3.0-dev.abc123"),
+            "0.3.0",
+        ),
+        (
+            "a build carries the codebase's version and the hash",
+            build("0.3.0-dev", "abc123"),
+            "0.3.0-dev.abc123",
+        ),
+        (
+            "a prerelease is the build of its commit",
+            prerelease("0.3.0-dev", "abc123"),
+            "0.3.0-dev.abc123",
+        ),
+        (
+            "a prerelease of a released version carries the hash alone",
+            build("0.3.0", "abc123"),
+            "0.3.0-abc123",
+        ),
+        ("a minor bump raises the minor", bump("0.3.0-dev", "minor"), "0.4.0-dev"),
+        (
+            "a minor bump of a released version is a development one",
+            bump("0.3.0", "minor"),
+            "0.4.0-dev",
+        ),
+        ("a major bump raises the major", bump("0.3.0-dev", "major"), "1.0.0-dev"),
+        (
+            "a major bump of a released version is a development one",
+            bump("0.3.0", "major"),
+            "1.0.0-dev",
+        ),
+        (
+            "a bump leaves behind no hash that is not the commit's",
+            bump("0.3.0-dev.abc123", "minor"),
+            "0.4.0-dev",
+        ),
+        (
+            "a patch bump raises the patch alone",
+            bump("0.3.2-dev", "patch"),
+            "0.3.3-dev",
+        ),
+        (
+            "a patch bump of a released version is a development one",
+            bump("0.3.0", "patch"),
+            "0.3.1-dev",
+        ),
+        (
+            "the version that follows is the next minor",
+            following("0.3.0-dev", "default"),
+            "0.4.0-dev",
+        ),
+        (
+            "a version that carries a patch is on a patch line",
+            following("0.3.2-dev", "default"),
+            "0.3.3-dev",
+        ),
+        (
+            "the version that follows keeps the development suffix",
+            following("0.3.2", "default"),
+            "0.3.3-dev",
+        ),
+        (
+            "a bump of a patch raises the patch alone",
+            following("0.3.0-dev", "bump patch"),
+            "0.3.1-dev",
+        ),
+        (
+            "a bump of a patch on a patch line raises the patch",
+            following("0.3.2-dev", "bump patch"),
+            "0.3.3-dev",
+        ),
+        (
+            "a bump of a minor leaves the patch line",
+            following("0.3.2-dev", "bump minor"),
+            "0.4.0-dev",
+        ),
+        (
+            "a bump of a minor on a minor line raises the minor",
+            following("0.3.0-dev", "bump minor"),
+            "0.4.0-dev",
+        ),
+        (
+            "a bump of a major raises the major",
+            following("0.3.2-dev", "bump major"),
+            "1.0.0-dev",
+        ),
+    ]
+    wrong = 0
+    for what, got, want in cases:
+        if got == want:
+            print(f"ok    {what}: {got}")
+        else:
+            wrong += 1
+            print(f"FAIL  {what}: got {got}, wanted {want}")
+    print()
+    if wrong:
+        print(f"FAIL: {wrong} of {len(cases)} rule(s) are wrong")
+        return 1
+    print(f"PASS: {len(cases)} rule(s) hold")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(__doc__, file=sys.stderr)
@@ -158,12 +307,20 @@ def main(argv: list[str]) -> int:
         print(prerelease(version, argv[2]))
     elif command == "bump":
         if len(argv) < 3:
-            raise SystemExit("bump needs minor or major")
+            raise SystemExit("bump needs minor, major or patch")
         print(bump(version, argv[2]))
+    elif command == "next":
+        if len(argv) < 3:
+            raise SystemExit(
+                "next needs default, bump patch, bump minor or bump major"
+            )
+        print(following(version, argv[2]))
     elif command == "set":
         if len(argv) < 3:
             raise SystemExit("set needs a version")
         write(argv[2])
+    elif command == "test":
+        return test()
     else:
         raise SystemExit(f"not a command: {command}")
     return 0

@@ -213,17 +213,19 @@ The version in `Cargo.toml` is a **development** version: it carries a
 `-dev` suffix, always, so that a build of the codebase is never
 mistaken for a release.
 
+There is one branch. `main` is where the work lands, and it is where
+the release is made from.
+
 ```
 +------------------------------------------+
-|  main        the branch work lands on    |
-|  release     the branch a release is     |
-|               prepared on                |
+|  main        the branch work lands on,   |
+|              and the branch a release    |
+|              is made from                |
 +------------------------------------------+
         |                    |
         v                    v
    a prerelease          a release
-   per merge             per merge into
-                         the release branch
+   per merge             per hand
 ```
 
 - **A merge into `main`** publishes a **prerelease**, marked as one.
@@ -232,16 +234,26 @@ mistaken for a release.
   publishes one of its own. It carries the plugin for Linux on x86-64
   and the sources of the merged commit.
 
-- **A merge into `release`** publishes a **release**. Its version is
-  the codebase's version reduced to `MAJOR.MINOR.PATCH` — the `-dev`
-  suffix dropped, just clear semver — and its tag, its assets and the
-  plugin it carries all carry it. It carries the plugin for Linux on
-  x86-64, for macOS on Apple silicon and for Windows on x86-64, the
-  Debian package of the plugin for Linux, and the sources.
+- **A job that is started by hand** publishes a **release**, of the
+  commit `main` holds. Its version is the codebase's version reduced
+  to `MAJOR.MINOR.PATCH` — the `-dev` suffix dropped, just clear
+  semver — and its tag, its assets and the plugin it carries all
+  carry it. It carries the plugin for Linux on x86-64, for macOS on
+  Apple silicon and for Windows on x86-64, the Debian package of the
+  plugin for Linux, and the sources.
 
-A release raises the version in the branch it came from: the **minor**
-by one by default, and the **major** by one when the pull request
-carries the `release:major` label. The patch stays zero.
+A release leaves **two commits** on `main`. The first carries the
+released version, and it is the commit the release is built from and
+the commit the release's tag points at. The second carries the next
+development version, so that `main` is a development branch again. The
+tag and the branch are pushed together, in one transaction: either
+both land or neither does.
+
+How the version moves on is chosen when the job is started. By default
+the **minor** is raised and the patch set to zero — but a version that
+already carries a patch is on a patch line, and then the patch is
+raised and the minor is left alone. The job offers a patch bump, a
+minor bump and a major bump as well, and each raises what it names.
 
 The prereleases are snapshots of one commit, superseded within hours,
 and a cleanup removes the ones that have been published for more than a
