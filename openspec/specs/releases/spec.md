@@ -9,49 +9,6 @@ carries, and the interface a release is built against.
 
 ## Requirements
 
-### Requirement: The codebase's version is a development version
-
-The version the codebase declares MUST carry a development suffix, so
-that a build of the codebase is never mistaken for a release.
-
-The patch of that version MUST be zero. A patch to a version that has
-already been released is released from a branch of the release branch,
-and not from here.
-
-#### Scenario: The codebase's version carries a development suffix
-
-- **WHEN** the version is read from the codebase
-- **THEN** it carries a development suffix
-
-#### Scenario: The patch is zero
-
-- **WHEN** the version is read from the codebase
-- **THEN** its patch is zero
-
-### Requirement: The repository has a main branch and a release branch
-
-The repository MUST have a `main` branch, which is the branch the work
-is merged into, and a `release` branch, which is the branch a release
-is prepared on.
-
-A merge into the main branch MUST NOT publish a release, and a merge
-into the release branch MUST NOT publish a prerelease.
-
-#### Scenario: The main branch is the branch the work lands on
-
-- **WHEN** a pull request is merged
-- **THEN** it lands on the main branch
-
-#### Scenario: A merge into the main branch publishes no release
-
-- **WHEN** a pull request is merged into the main branch
-- **THEN** no release is published for it
-
-#### Scenario: A merge into the release branch publishes no prerelease
-
-- **WHEN** a pull request is merged into the release branch
-- **THEN** no prerelease is published for it
-
 ### Requirement: A merged pull request publishes a prerelease
 
 A pull request merged into the main branch MUST publish a prerelease,
@@ -122,44 +79,11 @@ which prerelease it was built from.
 - **WHEN** a prerelease is published
 - **THEN** the plugin it carries reports the prerelease's version
 
-### Requirement: A merge to the release branch publishes a release
-
-A merge to the release branch MUST publish a release, whose description
-is made from the commits between the previous release and the merge.
-
-The release MUST carry the plugin for Linux on x86-64, for macOS on
-Apple silicon and for Windows on x86-64, each as the file the
-application loads, and the sources.
-
-#### Scenario: A merge publishes a release
-
-- **WHEN** a merge lands on the release branch
-- **THEN** a release is published
-
-#### Scenario: The description is the commits between releases
-
-- **WHEN** a release is published
-- **THEN** its description is made from the commits between the previous
-  release and the merge
-
-#### Scenario: The release carries the three platforms
-
-- **WHEN** a release is published
-- **THEN** it carries the plugin for Linux on x86-64, for macOS on
-  Apple silicon and for Windows on x86-64, each as the file the
-  application loads
-
-#### Scenario: The release carries the sources
-
-- **WHEN** a release is published
-- **THEN** it carries the sources of the commit it was published for, in
-  a gzipped tar archive
-
 ### Requirement: A release's version is the codebase's, without the suffix
 
-A release's version MUST be the version the codebase declares, reduced
-to its MAJOR.MINOR.PATCH: the development suffix and any build metadata
-MUST be dropped.
+A release's version MUST be the version the codebase declares at the
+commit the release was made from, reduced to its MAJOR.MINOR.PATCH:
+the development suffix and any build metadata MUST be dropped.
 
 The release's tag, its assets and the plugin it carries MUST carry that
 version.
@@ -167,7 +91,8 @@ version.
 #### Scenario: The version comes from the codebase
 
 - **WHEN** a release is published
-- **THEN** its version is the version the codebase declares
+- **THEN** its version is the version the codebase declares at the
+  commit the release was made from
 
 #### Scenario: The development suffix is dropped
 
@@ -211,49 +136,6 @@ run MUST say which tag it was looking for.
 - **WHEN** a release is published
 - **THEN** the plugin it carries was built against the keepass-rs tag it
   names
-
-### Requirement: A release bumps the version in its source branch
-
-A release MUST bump the version in the source branch of the merge it
-follows, and MUST push that bump.
-
-The bump MUST raise the MINOR by one and set the PATCH to zero, whether
-the merge's pull request carries a `release:minor` label or none. A
-`release:major` label MUST raise the MAJOR by one instead, and set the
-MINOR and the PATCH to zero.
-
-The bump MUST keep the development suffix, so that the branch it lands
-on stays a development branch.
-
-#### Scenario: The version is bumped by a minor by default
-
-- **WHEN** a release is published and its pull request carries neither a
-  `release:minor` nor a `release:major` label
-- **THEN** the version in the source branch is raised by one minor, and
-  its patch is zero
-
-#### Scenario: A minor label raises the minor
-
-- **WHEN** a release's pull request carries a `release:minor` label
-- **THEN** the version in the source branch is raised by one minor, and
-  its patch is zero
-
-#### Scenario: A major label raises the major
-
-- **WHEN** a release's pull request carries a `release:major` label
-- **THEN** the version in the source branch is raised by one major, and
-  its minor and patch are zero
-
-#### Scenario: The development suffix is kept
-
-- **WHEN** a release bumps the version in the source branch
-- **THEN** the version still carries a development suffix
-
-#### Scenario: The bump lands on the source branch
-
-- **WHEN** a release is published
-- **THEN** the bump is committed to the source branch of the merge it
-  followed, and pushed
 
 ### Requirement: A stale prerelease is removed
 
@@ -332,3 +214,171 @@ demand.
 - **WHEN** the cleanup is started by hand
 - **THEN** it runs as the schedule runs it, and removes the same
   prereleases
+
+### Requirement: The codebase's version is a development version, and may carry a patch
+
+The version the codebase declares MUST carry a development suffix, so
+that a build of the codebase is never mistaken for a release.
+
+The commit a release is made from is the one exception. It carries the
+released version, and it is the commit the release is built from and
+the commit the release's tag points at.
+
+The patch of that version MAY be non-zero. A version that carries one
+is on a patch line, and the releases on it are the fixes of the
+version before it.
+
+#### Scenario: The codebase's version carries a development suffix
+
+- **WHEN** the version is read from the codebase
+- **THEN** it carries a development suffix
+
+#### Scenario: The release commit carries the released version
+
+- **WHEN** the version is read from the commit a release was made from
+- **THEN** it does not carry a development suffix, and it is the
+  version the release carries
+
+#### Scenario: A version may carry a patch
+
+- **WHEN** the version is read from the codebase
+- **THEN** its patch is not required to be zero, and a version that
+  carries one is on a patch line of fixes
+
+### Requirement: A release is published by a job started by hand
+
+A job that is started by hand MUST publish a release of the commit the
+main branch holds, whose description is made from the commits between
+the previous release and that commit.
+
+The release MUST carry the plugin for Linux on x86-64, for macOS on
+Apple silicon and for Windows on x86-64, each as the file the
+application loads, and the sources.
+
+#### Scenario: A job started by hand publishes a release
+
+- **WHEN** the release job is started by hand
+- **THEN** a release is published, of the commit the main branch holds
+
+#### Scenario: Nothing publishes a release on its own
+
+- **WHEN** the main branch receives a commit
+- **THEN** no release is published for it
+
+#### Scenario: The description is the commits between releases
+
+- **WHEN** a release is published
+- **THEN** its description is made from the commits between the
+  previous release and the commit the release was made from
+
+#### Scenario: The release carries the three platforms
+
+- **WHEN** a release is published
+- **THEN** it carries the plugin for Linux on x86-64, for macOS on
+  Apple silicon and for Windows on x86-64
+
+#### Scenario: The release carries the sources
+
+- **WHEN** a release is published
+- **THEN** it carries the sources of the commit it was published for,
+  in a gzipped tar archive
+
+### Requirement: A release bumps the version on the main branch
+
+A release MUST leave the main branch on the next development version
+and MUST push it.
+
+By default the bump MUST raise the MINOR and set the PATCH to zero.
+If the version carries a patch, it MUST raise the PATCH and leave the
+MINOR and MAJOR alone.
+
+A patch bump MUST raise the PATCH and leave the MINOR and MAJOR
+alone. A minor bump MUST raise the MINOR and set the PATCH to zero.
+A major bump MUST raise the MAJOR and set the MINOR and PATCH to
+zero.
+
+The bump MUST keep the development suffix.
+
+#### Scenario: The version is bumped by a minor by default
+
+- **WHEN** a release is published and the codebase's version carries no
+  patch
+- **THEN** the version on the main branch is raised by one minor, and
+  its patch is zero
+
+#### Scenario: A version that carries a patch stays on its patch line
+
+- **WHEN** a release is published and the codebase's version carries a
+  patch
+- **THEN** the version on the main branch is raised by one patch, and
+  its minor is unchanged
+
+#### Scenario: A patch bump raises the patch
+
+- **WHEN** a release is published and the bump is asked for as a patch
+- **THEN** the version on the main branch is raised by one patch, and
+  its minor is unchanged
+
+#### Scenario: A minor bump raises the minor
+
+- **WHEN** a release is published and the bump is asked for as a minor
+- **THEN** the version on the main branch is raised by one minor, and
+  its patch is zero
+
+#### Scenario: A major bump raises the major
+
+- **WHEN** a release is published and the bump is asked for as a major
+- **THEN** the version on the main branch is raised by one major, and
+  its minor and patch are zero
+
+#### Scenario: The development suffix is kept
+
+- **WHEN** a release bumps the version on the main branch
+- **THEN** the version still carries a development suffix
+
+#### Scenario: The bump lands on the main branch
+
+- **WHEN** a release is published
+- **THEN** the bump is committed to the main branch, and pushed
+
+### Requirement: The release's tag is on the release commit
+
+The release's tag MUST point at the commit the release was made from:
+the commit that carries the released version.
+
+The tag MUST be made before the release is published, and the release
+MUST be published for a tag that is already there. A release MUST NOT
+make a tag of its own, and MUST NOT publish against a tag that points
+at a commit other than the one the release was made from.
+
+#### Scenario: The tag is on the release commit
+
+- **WHEN** a release is published
+- **THEN** its tag points at the commit that carries the released
+  version
+
+#### Scenario: The release does not make its own tag
+
+- **WHEN** a release is published
+- **THEN** it uses the tag that was made on the release commit, and it
+  publishes nothing when that tag is not there
+
+### Requirement: The main branch and the release's tag are pushed together
+
+The main branch and the release's tag MUST be pushed in one
+transaction, so that either both are updated or neither is.
+
+A release MUST NOT leave a tag behind that the main branch does not
+carry, and MUST NOT leave the main branch on a version the release was
+not made from.
+
+#### Scenario: The branch and the tag are pushed together
+
+- **WHEN** a release's commits and its tag are pushed
+- **THEN** the main branch carries the commits and the tag is there
+
+#### Scenario: A push that fails leaves nothing behind
+
+- **WHEN** the push of the main branch and the tag fails
+- **THEN** the main branch does not carry the commits and the tag is
+  not there
