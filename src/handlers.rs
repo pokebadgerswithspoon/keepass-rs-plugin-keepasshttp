@@ -695,6 +695,14 @@ fn the_entries(
     // carries one.
     let asked_for = submit_host.as_deref().unwrap_or(host.as_str());
 
+    // The hosts the request names: the one it asked for, and the one
+    // the form is submitted to. Both are remembered when the user
+    // says to remember the decision.
+    let mut hosts = vec![host.as_str()];
+    if let Some(submit_host) = submit_host.as_deref() {
+        hosts.push(submit_host);
+    }
+
     // The entries that need a decision are decided by one question,
     // and the answer is the answer for all of them.
     let decision = if undecided.is_empty() {
@@ -709,7 +717,7 @@ fn the_entries(
             continue;
         };
         if decision.remember {
-            remember(context, &entry.uuid, asked_for, decision.allowed);
+            remember(context, &entry.uuid, &hosts, decision.allowed);
         }
         if decision.allowed {
             allowed.push(entry);
@@ -795,6 +803,17 @@ fn the_matched(
         if options.match_schemes && !the_scheme_matches(url, &title, &entry_url) {
             continue;
         }
+        // The verdict is taken before the entry is built: the title is
+        // one of the things the verdict looks at, and the entry takes
+        // it.
+        let verdict = the_verdict(
+            context,
+            &uuid,
+            &title,
+            &host,
+            submit_host.as_deref(),
+            realm.as_deref(),
+        );
         let entry = Found {
             uuid,
             distance: distance(&lower, &entry_url.to_lowercase()),
@@ -807,13 +826,7 @@ fn the_matched(
             },
             title,
         };
-        match the_verdict(
-            context,
-            &uuid,
-            &host,
-            submit_host.as_deref(),
-            realm.as_deref(),
-        ) {
+        match verdict {
             Verdict::Allowed => allowed.push(entry),
             Verdict::Refused => {}
             Verdict::Undecided => undecided.push(entry),
@@ -900,11 +913,13 @@ fn the_submit_url(request: &Request, key: &Secret, nonce: &str) -> Option<String
 /// entry has allowed and denied decide whether the user is asked.
 ///
 /// The host of the request's second URL is held against the entry as
-/// well: a host that is denied is never given, and a host that is
-/// allowed is given without asking.
+/// well: a host that is denied is never given, and every host the
+/// request names has to be settled before the entry is given without
+/// asking.
 fn the_verdict(
     context: &Context,
     uuid: &Uuid,
+    title: &str,
     host: &str,
     submit_host: Option<&str>,
     realm: Option<&str>,
@@ -929,14 +944,15 @@ fn the_verdict(
         }
     }
 
-    // A host that is allowed is given without asking.
-    if config.allow.iter().any(|allowed| allowed == host) {
-        return Verdict::Allowed;
-    }
+    // Every host the request names has to be settled: the host it
+    // asked for, and the host the form is submitted to where the
+    // request carries one.
+    let mut settled = is_settled(&config, title, host);
     if let Some(submit_host) = submit_host {
-        if config.allow.iter().any(|allowed| allowed == submit_host) {
-            return Verdict::Allowed;
-        }
+        settled = settled && is_settled(&config, title, submit_host);
+    }
+    if settled {
+        return Verdict::Allowed;
     }
 
     // Otherwise the user is asked.
@@ -945,6 +961,20 @@ fn the_verdict(
     }
 
     Verdict::Undecided
+}
+
+/// Whether a host is settled for an entry.
+///
+/// A host is settled when the entry's allowed list carries it, or when
+/// the entry's own title is that host.
+///
+/// The title settles the host the entry is for, and the entries the
+/// plugin creates are titled with it. Without that, an entry the
+/// plugin created would be put to the user again on every request:
+/// its allowed list holds the host the form was submitted to, and not
+/// the host the entry is for.
+fn is_settled(config: &EntryConfig, title: &str, host: &str) -> bool {
+    config.allow.iter().any(|allowed| allowed == host) || title == host
 }
 
 /// The user's decision about a credential.
@@ -992,18 +1022,30 @@ fn ask_for_access(
 }
 
 /// Remember the decision on the entry.
-fn remember(context: &Context, uuid: &Uuid, host: &str, allowed: bool) {
+///
+/// A request names the host it asked for, and the host the form is
+/// submitted to where it carries one. Both of them are remembered:
+/// the entry is given without asking only when every host the request
+/// names is settled, and a host that has been remembered in one role
+/// settles it in that role only.
+///
+/// A host is taken out of the list it is not in, so that the two lists
+/// are never both carrying it and the order of the checks cannot
+/// matter.
+fn remember(context: &Context, uuid: &Uuid, hosts: &[&str], allowed: bool) {
     let mut config = the_config(context, *uuid);
-    if allowed {
-        if !config.allow.iter().any(|known| known == host) {
-            config.allow.push(host.to_string());
+    for host in hosts {
+        if allowed {
+            if !config.allow.iter().any(|known| known == host) {
+                config.allow.push(host.to_string());
+            }
+            config.deny.retain(|denied| denied != host);
+        } else {
+            if !config.deny.iter().any(|known| known == host) {
+                config.deny.push(host.to_string());
+            }
+            config.allow.retain(|allowed| allowed != host);
         }
-        config.deny.retain(|denied| denied != host);
-    } else {
-        if !config.deny.iter().any(|known| known == host) {
-            config.deny.push(host.to_string());
-        }
-        config.allow.retain(|allowed| allowed != host);
     }
     let _ = crate::database::write_field(
         context.database.as_ref(),

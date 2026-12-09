@@ -387,8 +387,9 @@ the form on that page is posted to. It is encrypted like the `Url`. The
 plugin uses it where the reference does — the entries are matched
 against it, so that the entry whose URL is closest to where the form
 goes is the one that is handed over; the host it names is held against
-the entry in the access control; the question names it; and an entry
-the plugin creates records it among the hosts it has allowed.
+the entry in the access control, and has to be allowed for the entry
+to be handed over without a question; the question names it; and an
+entry the plugin creates records it among the hosts it has allowed.
 
 ### In a browser
 
@@ -423,12 +424,19 @@ it**, so a request for `login.mail.example.com` finds the entries of
 another one at a domain boundary: `notexample.com` is not above
 `example.com`.
 
-Every request that hands a credential over asks the user first. The
-question names every entry the request matched that the user has not
-already allowed, and one answer covers all of them: allowing hands
-every one of them over, and denying hands none of them over. The
-answer is kept on each of those entries when the user says to remember
-it.
+Every request that hands a credential over asks the user first. A
+request names the host it is about, and — where the client sends one —
+the host the form is submitted to. The entry is handed over without a
+question only when **every** host the request names has been allowed:
+a host allowed for one is not allowed for the other. The question names
+every entry the request matched that the user has not already allowed,
+and one answer covers all of them: allowing hands every one of them
+over, and denying hands none of them over. The answer is kept on each
+of those entries when the user says to remember it, and it keeps both
+of the request's hosts.
+
+An entry is allowed for the host it is for when its own title is that
+host, which is how the entries the plugin creates are.
 
 The list of the hosts the user has allowed and denied is kept **in the
 clear**, so that the user can read it in the database and see what

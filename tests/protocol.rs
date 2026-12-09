@@ -1248,12 +1248,13 @@ fn a_denied_second_url_is_never_given() {
 fn an_allowed_second_url_spares_the_user_the_question() {
     let database = Arc::new(MapDatabase::new());
     let uuid = database.add("An Entry", "https://example.com/");
-    // The host the form is submitted to is allowed.
+    // Both of the request's hosts are allowed: the host it asked for,
+    // and the host the form is submitted to.
     database
         .set_field(
             &uuid,
             "KeePassHttp Settings",
-            "{\"Allow\":[\"other.invalid\"],\"Deny\":[],\"Realm\":null}",
+            "{\"Allow\":[\"example.com\",\"other.invalid\"],\"Deny\":[],\"Realm\":null}",
         )
         .expect("the decision is written");
 
@@ -1286,6 +1287,196 @@ fn an_allowed_second_url_spares_the_user_the_question() {
     // was asked for.
     let asked = user.asked();
     assert_eq!(asked.len(), 1, "the user must not be asked: {asked:?}");
+}
+
+#[test]
+fn a_second_url_the_user_has_not_allowed_is_asked_about() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("An Entry", "https://example.com/");
+    // The host the request asked for is allowed. The host the form is
+    // submitted to is not: a host blessed in one role is not blessed
+    // in the other.
+    database
+        .set_field(
+            &uuid,
+            "KeePassHttp Settings",
+            "{\"Allow\":[\"example.com\"],\"Deny\":[],\"Realm\":null}",
+        )
+        .expect("the decision is written");
+
+    // A user who would deny the credential, if they were asked.
+    let user = refusing();
+    let context = context(database, user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[
+            ("Url", "https://example.com/"),
+            ("SubmitUrl", "https://other.invalid/"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(
+        response.count,
+        Some(0),
+        "the entry must not be handed over: {response:?}"
+    );
+
+    // The user was asked, and the question named the host the form is
+    // submitted to.
+    let asked = user.asked();
+    assert_eq!(asked.len(), 2, "the user must be asked: {asked:?}");
+    let question = asked.last().expect("the question");
+    assert!(
+        question.text.contains("other.invalid"),
+        "the question must name the host the form is submitted to: {question:?}"
+    );
+}
+
+#[test]
+fn an_entry_the_plugin_created_is_not_asked_about_again() {
+    let database = Arc::new(MapDatabase::new());
+    let user = allowing();
+    let context = context(database.clone(), user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    // The client saves a password for a page whose form is submitted
+    // somewhere else.
+    let body = client.request(
+        RequestType::SetLogin,
+        &[
+            ("Url", "https://example.com/login"),
+            ("SubmitUrl", "https://evil.invalid/auth"),
+            ("Login", "alice"),
+            ("Password", "hunter2"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the save must succeed: {response:?}");
+
+    // The entry is titled with the host it is for, and its allowed
+    // list carries the host the form is submitted to.
+    let created = database.search("^example.com$", true);
+    assert_eq!(created.len(), 1, "the entry must be there: {created:?}");
+    let config = database
+        .field(&created[0], "KeePassHttp Settings")
+        .expect("the entry carries the host the form is submitted to");
+    assert!(
+        config.value.contains("evil.invalid"),
+        "the entry carries the host the form is submitted to: {}",
+        config.value
+    );
+
+    // And the next request for it is handed over without a question:
+    // the host it asked for is settled by the entry's own title, and
+    // the host the form is submitted to by its allowed list.
+    let body = client.request(
+        RequestType::GetLogins,
+        &[
+            ("Url", "https://example.com/login"),
+            ("SubmitUrl", "https://evil.invalid/auth"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(
+        response.count,
+        Some(1),
+        "the entry must be handed over: {response:?}"
+    );
+
+    // And the user was asked nothing about it: only the name of the
+    // key was asked for.
+    let asked = user.asked();
+    assert_eq!(asked.len(), 1, "the user must not be asked: {asked:?}");
+}
+
+#[test]
+fn the_hosts_of_a_request_are_remembered_together() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("An Entry", "https://example.com/");
+    // The user lets the credential through and says to remember it.
+    let user = Arc::new(StubUser::answering_in_order(vec![
+        Answer::accepted(vec![NAME.to_string()]),
+        Answer::accepted(vec!["Allow".to_string(), "true".to_string()]),
+    ]));
+    let context = context(database.clone(), user.clone());
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[
+            ("Url", "https://example.com/"),
+            ("SubmitUrl", "https://other.invalid/"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(
+        response.count,
+        Some(1),
+        "the entry must be handed over: {response:?}"
+    );
+
+    // Both of the request's hosts are remembered: the one it asked
+    // for, and the one the form is submitted to.
+    let config = database
+        .field(&uuid, "KeePassHttp Settings")
+        .expect("the decision is there");
+    let config: Value = serde_json::from_str(&config.value).expect("the config is json");
+    let allowed = config
+        .get("Allow")
+        .and_then(Value::as_array)
+        .expect("the allowed list");
+    let allowed: Vec<&str> = allowed.iter().filter_map(Value::as_str).collect();
+    assert!(
+        allowed.contains(&"example.com"),
+        "the host the request asked for is remembered: {allowed:?}"
+    );
+    assert!(
+        allowed.contains(&"other.invalid"),
+        "the host the form is submitted to is remembered: {allowed:?}"
+    );
+
+    // And the next request for the same pair is not asked about: both
+    // of its hosts are settled.
+    let body = client.request(
+        RequestType::GetLogins,
+        &[
+            ("Url", "https://example.com/"),
+            ("SubmitUrl", "https://other.invalid/"),
+        ],
+    );
+    let response = answer(&context, &body);
+    assert_eq!(
+        response.count,
+        Some(1),
+        "the entry must be handed over: {response:?}"
+    );
+
+    let asked = user.asked();
+    assert_eq!(
+        asked.len(),
+        2,
+        "the user must be asked only once: {asked:?}"
+    );
 }
 
 #[test]
