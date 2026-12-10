@@ -204,7 +204,7 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           SUFFIX: ${{ matrix.suffix }}
-        run: scripts/package-deb "$env:VERSION" "$env:SUFFIX"
+        run: scripts/package-deb "$VERSION" "$SUFFIX"
 
       - name: The package holds the plugin where the application looks
         if: matrix.platform == 'linux'
