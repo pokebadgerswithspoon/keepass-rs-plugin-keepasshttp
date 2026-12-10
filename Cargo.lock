@@ -213,7 +213,7 @@ version = "0.3.0-dev"
 
 [[package]]
 name = "keepass-rs-plugin-keepasshttp"
-version = "0.1.0"
+version = "0.2.0-dev"
 dependencies = [
  "aes",
  "base64",
