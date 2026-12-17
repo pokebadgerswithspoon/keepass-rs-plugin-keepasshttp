@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Check that the README's table holds the requests the plugin answers.
+
+The README opens with a table of the protocol's requests and what
+each one needs. The table is a reader's map of the protocol, and it
+drifts: a row has been there for a request the protocol does not
+define, and a request the plugin answers has been missing.
+
+The request types are the ones the plugin names in `src/protocol.rs`,
+and the table's rows are read out of the README. Every request type
+must have a row, and every row must name a request type.
+
+Exit codes:
+    0  the table and the request types agree
+    1  they do not
+    2  bad usage or unexpected layout
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+README = os.path.join(REPO_ROOT, "README.md")
+PROTOCOL = os.path.join(REPO_ROOT, "src", "protocol.rs")
+
+# The name of a request type on the wire, as the plugin names it.
+REQUEST_TYPE = re.compile(r'"([a-z-]+)" => RequestType::')
+# A row of the table: a cell that names a request.
+TABLE_ROW = re.compile(r"^\|\s*`([a-z-]+)`\s*\|")
+
+
+def request_types() -> list[str]:
+    """The request types the plugin answers."""
+    text = open(PROTOCOL, encoding="utf-8").read()
+    found = REQUEST_TYPE.findall(text)
+    if not found:
+        raise RuntimeError(f"no request type found in {PROTOCOL}")
+    return found
+
+
+def rows() -> list[str]:
+    """The requests the README's table names."""
+    named: list[str] = []
+    for line in open(README, encoding="utf-8"):
+        match = TABLE_ROW.match(line)
+        if match:
+            named.append(match.group(1))
+    if not named:
+        raise RuntimeError(f"no table row found in {README}")
+    return named
+
+
+def main() -> int:
+    types = request_types()
+    named = rows()
+
+    missing = [name for name in types if name not in named]
+    unknown = [name for name in named if name not in types]
+
+    for name in missing:
+        print(f"[ERROR] the README's table has no row for the request `{name}`")
+    for name in unknown:
+        print(
+            f"[ERROR] the README's table names `{name}`, which is not a request the plugin answers"
+        )
+
+    if missing or unknown:
+        print(f"FAIL: {len(missing)} missing, {len(unknown)} unknown")
+        return 1
+
+    print(f"PASS: the table holds the {len(types)} requests the plugin answers")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except RuntimeError as exc:
+        print(f"check-readme-table: unexpected failure: {exc}", file=sys.stderr)
+        sys.exit(2)

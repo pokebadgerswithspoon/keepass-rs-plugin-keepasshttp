@@ -163,6 +163,12 @@ jobs:
         working-directory: keepass-rs-plugin-keepasshttp
         run: scripts/check-spec-sync
 
+      - name: The README's table matches the protocol
+        if: ${{ !cancelled() }}
+        shell: bash
+        working-directory: keepass-rs-plugin-keepasshttp
+        run: scripts/check-readme-table
+
   build:
     # The name is plain: a job's name is rendered before its needs
     # are resolved, so `needs.select.outputs.platform` would show up

@@ -25,16 +25,14 @@ the keepass-rs plugin interface as it stands.
 | `get-all-logins` | the same | ✓ |
 | `set-login` | writing an entry's fields | ✓ |
 | `generate-password` | generating a password | ✓ — the plugin generates its own |
-| `icon` | serving an entry's icon | ✗ — not in the interface |
-| `unlock` | asking the host to unlock the database | ✗ — not in the interface |
 
 ### The gaps that were closed
 
 Three things the protocol wants that the interface did not have. All are
 **host-side capabilities**, and all fit in the reserved slots the
 interface froze for exactly this purpose — the shape does not change,
-the interface version goes up, and no plugin is refused. The interface
-is at version **8**, and it names them.
+the interface version goes up, and no plugin is refused. Version 7
+named them.
 
 1. **The database's identity.** The protocol's `Hash` is what tells a
    client that the database changed underneath it. The original computes
@@ -58,6 +56,36 @@ Version 8 names a fourth:
    which is which: the key the plugin shares with a client is written
    protected, and the list of the hosts the user has allowed is written
    in the clear, where the user can read it.
+
+Version 11 names three more, and the plugin uses all of them:
+
+5. **The unlock.** The protocol's requests carry a `TriggerUnlock`
+   member, and the client that sets it wants the database opened. The
+   host asks the user, on its own thread, and answers the request at
+   once: the database is still locked, so the answer is the 503 that
+   says so, and the client asks again.
+
+6. **The expiry.** An entry can carry an expiry, and the reference
+   plugin can hide the entries whose expiry has passed. The host says
+   whether an entry has expired, and keeps the question of when "now"
+   is to itself, so that the plugin and the window agree.
+
+7. **The fields of an entry.** The reference plugin can answer with
+   the fields a user added to an entry — a TOTP seed, a number the
+   site shows. The host says what fields an entry carries; the values
+   are read with the call that reads a field by name. The fields are
+   answered with under the name the user gave them, and only the ones
+   whose name begins with `KPH: ` unless the user says otherwise.
+
+The interface has grown since, and not every version is one the plugin
+uses: version 9 named the registry that hands a capability's table
+over, and version 10 named three capabilities this plugin does not use
+— the plugin's panel, the host's surface and the host's selection.
+
+An option that needs one of the three is offered only by a host that
+has it: on an older keepass-rs the plugin asks nothing, hides nothing
+and answers with no fields, and it says so by not offering the
+options.
 
 A third gap was closed after the plugin was planned: a call the host
 carries out on the window's thread used to leave a plugin's thread
@@ -402,6 +430,14 @@ for Firefox. Both of them work against this plugin.
 The database has to be open: a request that arrives when there is none
 is answered with the status 503, and the extensions read that as "the
 database is not open" and say so.
+
+A request may ask for the database to be unlocked, with the
+`TriggerUnlock` member the protocol defines. The plugin then asks the
+host to have the user unlock it, on the application's own thread, and
+answers the request at once: the database is still locked, so the
+answer is the 503 above, and the client asks again. The user can also
+say that the plugin should always ask — the option is in the plugin's
+own options, and it is off by default.
 
 The first time a client asks, the plugin asks the user to name the key
 it offers, and keeps the key in the open database. The client keeps
