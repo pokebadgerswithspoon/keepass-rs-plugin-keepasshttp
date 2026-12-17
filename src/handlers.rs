@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::crypto::{self, Secret};
 use crate::database::{self, Database, NewEntry};
-use crate::protocol::{Request, RequestType, Response, ResponseEntry};
+use crate::protocol::{Request, RequestType, Response, ResponseEntry, ResponseStringField};
 use crate::settings::Options;
 use crate::user::User;
 
@@ -67,6 +67,13 @@ pub fn answer(context: &Context, request: &Request) -> Response {
     // the clients that speak the protocol read that status as "the
     // database is not open" and tell the user so.
     if !context.database.is_open() {
+        // The client asked for the database to be unlocked, or the
+        // user has said the plugin should always ask: the host is
+        // asked, and the answer goes on as it is — the database is not
+        // open yet, and the client asks again.
+        if context.options().unlock_database_request || asks_for_the_unlock(request) {
+            context.database.ask_for_the_unlock();
+        }
         response.status = 503;
         response.error = Some("the database is not open".into());
         return response;
@@ -87,6 +94,19 @@ pub fn answer(context: &Context, request: &Request) -> Response {
         RequestType::GeneratePassword => generate_password(context, request, &mut response),
     }
     response
+}
+
+/// Whether the request asks for the database to be unlocked.
+///
+/// The reference compares the member to "true" exactly. The plugin
+/// reads the member the way it reads every member — exactly, then
+/// ignoring the case, and whatever the client sent it as — and
+/// compares it the same way.
+fn asks_for_the_unlock(request: &Request) -> bool {
+    request
+        .trigger_unlock
+        .as_deref()
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 /// The identity of the database, as the protocol carries it.
@@ -266,6 +286,76 @@ fn ask_for_a_name(context: &Context) -> Option<String> {
     Some(name)
 }
 
+/// The prefix the fields of an entry are narrowed by.
+///
+/// The reference keeps the fields whose name begins with it, and
+/// strips it from the name that is answered with.
+const KPH_PREFIX: &str = "KPH: ";
+
+/// The fields of an entry that the answer carries.
+///
+/// The fields are the ones the user added, and not the ones the
+/// answer already carries under the names the protocol gives them:
+/// the title, the user name and the password are in the answer
+/// already, and the reference sends the password a second time under
+/// the name "Password" when its narrowing rule is off.
+///
+/// The names are narrowed by the rule the reference has, and the
+/// prefix is stripped from the name that is answered with. The
+/// fields are ordered by their names, and both the name and the value
+/// are encrypted under the nonce the answer names.
+fn the_string_fields(
+    context: &Context,
+    uuid: &Uuid,
+    options: &Options,
+    key: &Secret,
+    nonce: &str,
+) -> Option<Vec<ResponseStringField>> {
+    if !options.return_string_fields || !context.database.can_read_the_fields() {
+        return None;
+    }
+
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for name in context.database.field_names(uuid) {
+        // The fields the answer already carries are not carried
+        // again.
+        if database::STANDARD_FIELDS.contains(&name.as_str()) {
+            continue;
+        }
+        // The rule the reference has: the fields whose name begins
+        // with the prefix, and the prefix is stripped from the name
+        // that is answered with.
+        let answered_as = if options.return_string_fields_with_kph_only {
+            let Some(rest) = name.strip_prefix(KPH_PREFIX) else {
+                continue;
+            };
+            rest.to_string()
+        } else {
+            name.clone()
+        };
+        let value = context
+            .database
+            .field(uuid, &name)
+            .map(|field| field.value)
+            .unwrap_or_default();
+        fields.push((answered_as, value));
+    }
+
+    if fields.is_empty() {
+        return None;
+    }
+    fields.sort_by(|one, two| one.0.cmp(&two.0));
+    Some(
+        fields
+            .into_iter()
+            .map(|(name, value)| ResponseStringField {
+                key: encrypted(key, nonce, &name),
+                value: encrypted(key, nonce, &value),
+            })
+            .collect(),
+    )
+}
+
 /// The client asks for the entries a URL matches.
 fn get_logins(context: &Context, request: &Request, response: &mut Response) {
     let Some((key, request_nonce)) = the_key(context, request) else {
@@ -282,6 +372,7 @@ fn get_logins(context: &Context, request: &Request, response: &mut Response) {
     };
 
     let submit_url = the_submit_url(request, &key, &request_nonce);
+    let options = context.options();
     let entries = the_entries(
         context,
         request,
@@ -310,6 +401,7 @@ fn get_logins(context: &Context, request: &Request, response: &mut Response) {
             login: encrypted(&key, &nonce, &login),
             password: Some(encrypted(&key, &nonce, &password)),
             uuid: encrypted(&key, &nonce, &uuid.to_string()),
+            string_fields: the_string_fields(context, uuid, &options, &key, &nonce),
         });
     }
 
@@ -375,6 +467,9 @@ fn get_all_logins(context: &Context, request: &Request, response: &mut Response)
             // The answer carries no password.
             password: None,
             uuid: encrypted(&key, &nonce, &uuid.to_string()),
+            // The request asks for every entry, and the answer carries
+            // no fields: the reference answers it with none.
+            string_fields: None,
         });
     }
 
@@ -582,6 +677,8 @@ fn generate_password(context: &Context, request: &Request, response: &mut Respon
         login: encrypted(&key, &nonce, &bits.to_string()),
         password: Some(encrypted(&key, &nonce, password.expose_text())),
         uuid: encrypted(&key, &nonce, name),
+        // The answer carries no fields.
+        string_fields: None,
     };
 
     response.entries = Some(vec![entry]);
@@ -801,6 +898,12 @@ fn the_matched(
             continue;
         }
         if options.match_schemes && !the_scheme_matches(url, &title, &entry_url) {
+            continue;
+        }
+        // An entry that has expired is hidden before the verdict is
+        // taken: it is never part of the question, and its access
+        // control is never consulted.
+        if options.hide_expired && context.database.has_expired(&uuid) {
             continue;
         }
         // The verdict is taken before the entry is built: the title is

@@ -27,6 +27,13 @@ pub const KEY_NAMES: &str = "AES Keys";
 /// carries, and the field the names of the keys are kept under.
 const RESERVED_NAMES: [&str; 6] = ["Title", "UserName", "Password", "URL", "Notes", KEY_NAMES];
 
+/// The names the fields every entry carries have.
+///
+/// The answer carries the title, the user name and the password under
+/// the names the protocol gives them, and the fields of its own are
+/// the ones the user added.
+pub const STANDARD_FIELDS: [&str; 5] = ["Title", "UserName", "Password", "URL", "Notes"];
+
 /// A field of an entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Field {
@@ -122,6 +129,47 @@ pub trait Database: Send + Sync {
     /// plugin says.
     fn names_the_protection(&self) -> bool;
 
+    /// Whether the host can be asked to have the user unlock the
+    /// database.
+    ///
+    /// A host that is older than version 11 does not offer the
+    /// unlock: the plugin cannot ask, and says so.
+    fn can_unlock(&self) -> bool;
+
+    /// Ask the host to have the user unlock the database.
+    ///
+    /// The call returns at once: the database is usually still locked
+    /// when it does, and the caller asks again when it is ready. The
+    /// plugin does not wait for the user.
+    fn ask_for_the_unlock(&self);
+
+    /// Whether the host can say whether an entry has expired.
+    ///
+    /// A host that is older than version 11 does not offer it: the
+    /// plugin cannot tell an expired entry from a live one, and hides
+    /// nothing.
+    fn can_read_the_expiry(&self) -> bool;
+
+    /// Whether the entry has expired.
+    ///
+    /// An entry the database does not hold has not expired: the
+    /// plugin is not told that an entry it does not know about is one
+    /// it should hide.
+    fn has_expired(&self, uuid: &Uuid) -> bool;
+
+    /// Whether the host can say what fields an entry carries.
+    ///
+    /// A host that is older than version 11 does not offer it: the
+    /// plugin cannot ask, and answers with no fields.
+    fn can_read_the_fields(&self) -> bool;
+
+    /// The names of the fields an entry carries.
+    ///
+    /// The names are the standard fields first, in the order the
+    /// interface names them, and then the fields the user added, by
+    /// name. An entry the database does not hold carries no fields.
+    fn field_names(&self, uuid: &Uuid) -> Vec<String>;
+
     /// Create an entry in a group.
     fn create_entry(&self, group: &str, entry: NewEntry) -> Result<Uuid, Error>;
 
@@ -181,6 +229,17 @@ pub struct MapDatabase {
     notifications: Mutex<Vec<(String, String)>>,
     /// Whether the host can be told how a value is to be held.
     names_the_protection: bool,
+    /// Whether the host can be asked to have the user unlock the
+    /// database.
+    can_unlock: bool,
+    /// Whether the host can say whether an entry has expired.
+    can_read_the_expiry: bool,
+    /// Whether the host can say what fields an entry carries.
+    can_read_the_fields: bool,
+    /// The entries that have expired.
+    expired: Mutex<BTreeSet<Uuid>>,
+    /// The number of times the user was asked to unlock the database.
+    unlocks: Mutex<usize>,
 }
 
 /// An entry of the map.
@@ -213,6 +272,11 @@ impl Default for MapDatabase {
             open: Mutex::new(true),
             notifications: Mutex::new(Vec::new()),
             names_the_protection: true,
+            can_unlock: true,
+            can_read_the_expiry: true,
+            can_read_the_fields: true,
+            expired: Mutex::new(BTreeSet::new()),
+            unlocks: Mutex::new(0),
         }
     }
 }
@@ -242,6 +306,33 @@ impl MapDatabase {
         let mut database = Self::new();
         database.names_the_protection = false;
         database
+    }
+
+    /// A map over a host that cannot be asked to unlock the database.
+    ///
+    /// A host that is older than version 11 does not offer the unlock,
+    /// and the tests drive the plugin against one.
+    pub fn without_the_unlock(mut self) -> Self {
+        self.can_unlock = false;
+        self
+    }
+
+    /// A map over a host that cannot say whether an entry has expired.
+    ///
+    /// A host that is older than version 11 does not offer the expiry,
+    /// and the tests drive the plugin against one.
+    pub fn without_the_expiry(mut self) -> Self {
+        self.can_read_the_expiry = false;
+        self
+    }
+
+    /// A map over a host that cannot say what fields an entry carries.
+    ///
+    /// A host that is older than version 11 does not offer them, and
+    /// the tests drive the plugin against one.
+    pub fn without_the_fields(mut self) -> Self {
+        self.can_read_the_fields = false;
+        self
     }
 
     /// Give the database an identity.
@@ -284,6 +375,37 @@ impl MapDatabase {
     pub fn password_of(&self, uuid: &Uuid) -> Option<String> {
         let entries = self.entries.lock().expect("the entries");
         entries.get(uuid).map(|entry| entry.password.clone())
+    }
+
+    /// The number of times the user was asked to unlock the database.
+    pub fn unlocks(&self) -> usize {
+        *self.unlocks.lock().expect("the unlocks")
+    }
+
+    /// Say that the entry has expired.
+    ///
+    /// The map is the plugin's own double: the tests need an entry
+    /// that has expired and one that has not.
+    pub fn expire(&self, uuid: &Uuid) {
+        self.expired.lock().expect("the expired").insert(*uuid);
+    }
+
+    /// Give the entry a field of its own.
+    ///
+    /// The map is the plugin's own double: the tests need an entry
+    /// that carries the fields a user added.
+    pub fn add_field(&self, uuid: &Uuid, name: &str, value: &str) {
+        let mut entries = self.entries.lock().expect("the entries");
+        let Some(entry) = entries.get_mut(uuid) else {
+            return;
+        };
+        entry.fields.insert(
+            name.to_string(),
+            Field {
+                value: value.to_string(),
+                protected: false,
+            },
+        );
     }
 }
 
@@ -403,6 +525,51 @@ impl Database for MapDatabase {
 
     fn names_the_protection(&self) -> bool {
         self.names_the_protection
+    }
+
+    fn can_unlock(&self) -> bool {
+        self.can_unlock
+    }
+
+    fn ask_for_the_unlock(&self) {
+        if !self.can_unlock {
+            return;
+        }
+        let mut unlocks = self.unlocks.lock().expect("the unlocks");
+        *unlocks += 1;
+    }
+
+    fn can_read_the_expiry(&self) -> bool {
+        self.can_read_the_expiry
+    }
+
+    fn has_expired(&self, uuid: &Uuid) -> bool {
+        if !self.can_read_the_expiry {
+            return false;
+        }
+        self.expired.lock().expect("the expired").contains(uuid)
+    }
+
+    fn can_read_the_fields(&self) -> bool {
+        self.can_read_the_fields
+    }
+
+    fn field_names(&self, uuid: &Uuid) -> Vec<String> {
+        if !self.can_read_the_fields {
+            return Vec::new();
+        }
+        let entries = self.entries.lock().expect("the entries");
+        let Some(entry) = entries.get(uuid) else {
+            return Vec::new();
+        };
+        let mut names = STANDARD_FIELDS
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<Vec<String>>();
+        // The fields the user added are kept by name, and the map
+        // keeps them in that order.
+        names.extend(entry.fields.keys().cloned());
+        names
     }
 
     fn create_entry(&self, group: &str, entry: NewEntry) -> Result<Uuid, Error> {
@@ -676,6 +843,82 @@ mod tests {
         assert!(matches_host("login.example.com", "example.com"));
         assert!(!matches_host("notexample.com", "example.com"));
         assert!(!matches_host("example.com", ""));
+    }
+
+    #[test]
+    fn the_double_reports_the_expiry_it_was_given() {
+        let database = MapDatabase::new();
+        let uuid = database.add("Expired", "https://expired.invalid");
+        let kept = database.add("Kept", "https://kept.invalid");
+
+        assert!(
+            !database.has_expired(&uuid),
+            "the entry has not expired yet"
+        );
+        database.expire(&uuid);
+        assert!(database.has_expired(&uuid), "the entry has expired");
+        assert!(!database.has_expired(&kept), "the other entry has not");
+    }
+
+    #[test]
+    fn an_entry_the_database_does_not_hold_has_not_expired() {
+        let database = MapDatabase::new();
+        assert!(
+            !database.has_expired(&Uuid::new_v4()),
+            "an entry the database does not hold is not one to hide"
+        );
+    }
+
+    #[test]
+    fn a_host_that_cannot_say_which_entries_have_expired_says_nothing() {
+        let database = MapDatabase::new().without_the_expiry();
+        let uuid = database.add("Expired", "https://expired.invalid");
+        database.expire(&uuid);
+
+        assert!(
+            !database.has_expired(&uuid),
+            "a host that cannot say says nothing"
+        );
+        assert!(!database.can_read_the_expiry());
+    }
+
+    #[test]
+    fn the_double_reports_the_fields_it_was_given() {
+        let database = MapDatabase::new();
+        let uuid = database.add("Entry", "https://example.invalid");
+        database.add_field(&uuid, "KPH: TOTP", "123456");
+
+        let names = database.field_names(&uuid);
+        assert_eq!(
+            names,
+            vec![
+                "Title".to_string(),
+                "UserName".to_string(),
+                "Password".to_string(),
+                "URL".to_string(),
+                "Notes".to_string(),
+                "KPH: TOTP".to_string(),
+            ],
+            "the fields are the standard ones first, and then the ones the user added"
+        );
+        assert_eq!(
+            database.field(&uuid, "KPH: TOTP").map(|field| field.value),
+            Some("123456".to_string()),
+            "the value is the one it was given"
+        );
+    }
+
+    #[test]
+    fn a_host_that_cannot_say_what_fields_an_entry_carries_says_nothing() {
+        let database = MapDatabase::new().without_the_fields();
+        let uuid = database.add("Entry", "https://example.invalid");
+        database.add_field(&uuid, "KPH: TOTP", "123456");
+
+        assert!(
+            database.field_names(&uuid).is_empty(),
+            "a host that cannot say says nothing"
+        );
+        assert!(!database.can_read_the_fields());
     }
 
     #[test]

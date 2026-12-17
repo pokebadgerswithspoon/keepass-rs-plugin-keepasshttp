@@ -9,6 +9,7 @@ use std::sync::Arc;
 use keepass_plugin_api::{Dialog, NewEntry as HostNewEntry, Outcome, OwnedHostApi};
 use uuid::Uuid;
 
+use crate::capabilities::Capabilities;
 use crate::database::{Database, Error, Field, NewEntry};
 use crate::settings::Settings;
 use crate::user::{Answer, Asker, User};
@@ -17,12 +18,20 @@ use crate::user::{Answer, Asker, User};
 pub struct HostDatabase {
     /// The host's table.
     api: Arc<OwnedHostApi>,
+    /// What the host can do.
+    capabilities: Capabilities,
 }
 
 impl HostDatabase {
     /// The database over the table the host gave the plugin.
     pub fn new(api: Arc<OwnedHostApi>) -> Self {
-        Self { api }
+        let capabilities = Capabilities::read(api.api().abi_version());
+        Self { api, capabilities }
+    }
+
+    /// What the host can do.
+    pub fn capabilities(&self) -> Capabilities {
+        self.capabilities
     }
 }
 
@@ -77,6 +86,71 @@ impl Database for HostDatabase {
         // The capability that names the protection is version 8's. A
         // host that is older does not offer it.
         self.api.api().abi_version() >= 8
+    }
+
+    fn can_unlock(&self) -> bool {
+        // The capability that asks the user to unlock is version 11's.
+        // A host that is older does not offer it.
+        self.capabilities.unlock
+    }
+
+    fn ask_for_the_unlock(&self) {
+        if !self.can_unlock() {
+            return;
+        }
+        // The host asks its own window, on the window's thread, and
+        // returns at once: the database is usually still locked when
+        // it does, and the client asks again when it is ready. The
+        // plugin does not wait for the user.
+        let _ = self.api.api().unlock_database();
+    }
+
+    fn can_read_the_expiry(&self) -> bool {
+        // The capability that says whether an entry has expired is
+        // version 11's. A host that is older does not offer it.
+        self.capabilities.expiry
+    }
+
+    fn has_expired(&self, uuid: &Uuid) -> bool {
+        if !self.can_read_the_expiry() {
+            return false;
+        }
+        // The host owns the question of when "now" is, and it answers
+        // about an entry it holds. An entry it does not hold is not
+        // one the plugin should hide.
+        match self.api.api().entry_is_expired(&uuid.to_string()) {
+            Some(Ok(expired)) => expired,
+            _ => false,
+        }
+    }
+
+    fn can_read_the_fields(&self) -> bool {
+        // The capability that says what fields an entry carries is
+        // version 11's. A host that is older does not offer it.
+        self.capabilities.fields
+    }
+
+    fn field_names(&self, uuid: &Uuid) -> Vec<String> {
+        if !self.can_read_the_fields() {
+            return Vec::new();
+        }
+        // The host counts the fields and names them by their index.
+        // The values are read with the call that reads a field by
+        // name, the way the plugin reads the fields it knows.
+        let Some(count) = self.api.api().entry_field_count(&uuid.to_string()) else {
+            return Vec::new();
+        };
+        let Ok(count) = count else {
+            return Vec::new();
+        };
+        let mut names = Vec::with_capacity(count);
+        for index in 0..count {
+            match self.api.api().entry_field_name(&uuid.to_string(), index) {
+                Some(Ok(name)) => names.push(name),
+                _ => break,
+            }
+        }
+        names
     }
 
     fn create_entry(&self, group: &str, entry: NewEntry) -> Result<Uuid, Error> {

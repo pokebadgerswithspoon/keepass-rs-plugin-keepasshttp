@@ -145,9 +145,43 @@ fn read(response: &Response, key: &[u8], field: &str) -> String {
     String::from_utf8(plain).expect("the field is text")
 }
 
+/// The fields the answer's first entry carries, decrypted the way a
+/// client decrypts them.
+///
+/// The client reads the nonce from the answer and decrypts the fields
+/// with it, the way it decrypts the other members of the entry.
+fn string_fields(response: &Response, key: &[u8]) -> Vec<(String, String)> {
+    let nonce = response.nonce.as_ref().expect("the answer carries a nonce");
+    let iv = crypto::from_base64(nonce).expect("the nonce is base64");
+    let answer = response.to_json();
+    let Some(fields) = answer
+        .get("Entries")
+        .and_then(Value::as_array)
+        .and_then(|entries| entries.first())
+        .and_then(|entry| entry.get("StringFields"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    fields
+        .iter()
+        .map(|field| {
+            let read = |name: &str| {
+                let encrypted = field
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .expect("the field carries it");
+                let bytes = crypto::from_base64(encrypted).expect("the field is base64");
+                let plain = crypto::decrypt(key, &iv, &bytes).expect("the field is decrypted");
+                String::from_utf8(plain).expect("the field is text")
+            };
+            (read("Key"), read("Value"))
+        })
+        .collect()
+}
+
 /// The name the user gives the key.
 const NAME: &str = "PHP";
-
 /// The notifications that are about a credential being handed over.
 ///
 /// The plugin also tells the user to save the database when it keeps a
@@ -1906,5 +1940,591 @@ fn a_request_with_no_database_open_is_answered_with_503() {
     assert!(
         response.hash.is_empty(),
         "the answer carries the identity of no database"
+    );
+}
+
+/// A client that asks for the database to be unlocked gets the user
+/// asked, and the answer it gets is the one it gets today.
+#[test]
+fn a_client_that_asks_for_the_unlock_gets_the_user_asked() {
+    let database = Arc::new(MapDatabase::closed());
+    let user = allowing();
+    let context = context(database.clone(), user);
+
+    let response = answer(
+        &context,
+        r#"{"RequestType":"test-associate","TriggerUnlock":"true"}"#,
+    );
+    assert_eq!(
+        database.unlocks(),
+        1,
+        "the host must be asked once for the request"
+    );
+    assert_eq!(
+        response.status, 503,
+        "the database is not open yet, and the answer says so"
+    );
+    assert_eq!(
+        response.error.as_deref(),
+        Some("the database is not open"),
+        "the answer says why"
+    );
+}
+
+/// The member is read the way the plugin reads every member: whatever
+/// the client sent it as, and ignoring the case.
+#[test]
+fn a_client_that_asks_for_the_unlock_in_another_way_gets_the_user_asked() {
+    let database = Arc::new(MapDatabase::closed());
+    let user = allowing();
+    let context = context(database.clone(), user);
+
+    let response = answer(
+        &context,
+        r#"{"RequestType":"test-associate","TriggerUnlock":true}"#,
+    );
+    assert_eq!(
+        database.unlocks(),
+        1,
+        "the member is read as a boolean, the way the reference reads it"
+    );
+    assert_eq!(
+        response.status, 503,
+        "the answer says the database is closed"
+    );
+}
+
+/// The option that asks for the unlock asks on every request that
+/// arrives while the database is closed.
+#[test]
+fn the_option_asks_for_the_unlock_on_every_request() {
+    let database = Arc::new(MapDatabase::closed());
+    let user = allowing();
+    let options = Options {
+        unlock_database_request: true,
+        ..Options::default()
+    };
+    let context = context_with(database.clone(), user, options);
+
+    let _ = answer(&context, r#"{"RequestType":"test-associate"}"#);
+    assert_eq!(database.unlocks(), 1, "the host must be asked");
+
+    let _ = answer(&context, r#"{"RequestType":"test-associate"}"#);
+    assert_eq!(database.unlocks(), 2, "the host must be asked again");
+}
+
+/// A client that does not ask, and an option that is off, ask
+/// nothing.
+#[test]
+fn a_client_that_does_not_ask_gets_nothing_asked() {
+    let database = Arc::new(MapDatabase::closed());
+    let user = allowing();
+    let context = context(database.clone(), user);
+
+    let response = answer(&context, r#"{"RequestType":"test-associate"}"#);
+    assert_eq!(
+        database.unlocks(),
+        0,
+        "the host must not be asked: the client did not ask"
+    );
+    assert_eq!(
+        response.status, 503,
+        "the answer says the database is closed"
+    );
+}
+
+/// A host that cannot be asked is left alone.
+#[test]
+fn a_host_that_cannot_be_asked_is_left_alone() {
+    let database = Arc::new(MapDatabase::closed().without_the_unlock());
+    let user = allowing();
+    let context = context(database.clone(), user);
+
+    let response = answer(
+        &context,
+        r#"{"RequestType":"test-associate","TriggerUnlock":"true"}"#,
+    );
+    assert_eq!(
+        database.unlocks(),
+        0,
+        "a host that cannot be asked must not be asked"
+    );
+    assert_eq!(
+        response.status, 503,
+        "the answer says the database is closed"
+    );
+}
+
+/// An entry that has expired is not answered with, and is not counted.
+#[test]
+fn an_entry_that_has_expired_is_not_answered_with() {
+    let database = Arc::new(MapDatabase::new());
+    let expired = database.add("Expired", "https://expired.invalid");
+    database.expire(&expired);
+
+    let user = allowing();
+    let options = Options {
+        hide_expired: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://expired.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+    assert_eq!(
+        response.count,
+        Some(0),
+        "the entry that has expired must not be counted"
+    );
+    assert!(
+        entries(&response).is_empty(),
+        "the entry that has expired must not be answered with"
+    );
+}
+
+/// The count of a request that matches an expired entry is the count
+/// of the entries it would be given.
+#[test]
+fn the_count_does_not_count_an_entry_that_has_expired() {
+    let database = Arc::new(MapDatabase::new());
+    let expired = database.add("Expired", "https://expired.invalid");
+    database.expire(&expired);
+
+    let user = allowing();
+    let options = Options {
+        hide_expired: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLoginsCount,
+        &[("Url", "https://expired.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+    assert_eq!(
+        response.count,
+        Some(0),
+        "the entry that has expired must not be counted"
+    );
+}
+
+/// The question the user is asked does not name an entry that has
+/// expired.
+#[test]
+fn the_question_does_not_name_an_entry_that_has_expired() {
+    let database = Arc::new(MapDatabase::new());
+    let expired = database.add("Expired", "https://example.invalid");
+    database.add("Kept", "https://example.invalid");
+    database.expire(&expired);
+
+    let user = allowing();
+    let options = Options {
+        hide_expired: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user.clone(), options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://example.invalid/login")],
+    );
+    let _ = answer(&context, &body);
+
+    let asked = user.asked();
+    let question = asked.last().expect("the user was asked");
+    let text = question.text.clone();
+    assert!(
+        !text.contains("Expired"),
+        "the question must not name the entry that has expired: {text}"
+    );
+    assert!(
+        text.contains("Kept"),
+        "the question names the entry that has not: {text}"
+    );
+}
+
+/// An entry that has expired is answered with when the option is off.
+#[test]
+fn an_entry_that_has_expired_is_answered_with_when_the_option_is_off() {
+    let database = Arc::new(MapDatabase::new());
+    let expired = database.add("Expired", "https://expired.invalid");
+    database.expire(&expired);
+
+    let user = allowing();
+    let context = context(database, user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://expired.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+    assert_eq!(
+        response.count,
+        Some(1),
+        "the entry must be answered with: the option is off"
+    );
+}
+
+/// A host that cannot say which entries have expired hides nothing.
+#[test]
+fn a_host_that_cannot_say_which_entries_have_expired_hides_nothing() {
+    let database = Arc::new(MapDatabase::new().without_the_expiry());
+    let expired = database.add("Expired", "https://expired.invalid");
+    database.expire(&expired);
+
+    let user = allowing();
+    let options = Options {
+        hide_expired: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://expired.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+    assert_eq!(
+        response.count,
+        Some(1),
+        "the host cannot say, so nothing is hidden"
+    );
+}
+
+/// The request that asks for every entry that looks like a URL is
+/// answered with the expired entries among them.
+#[test]
+fn the_request_that_asks_for_every_entry_answers_with_the_expired_ones() {
+    let database = Arc::new(MapDatabase::new());
+    let expired = database.add("expired.invalid", "https://expired.invalid");
+    database.expire(&expired);
+
+    let user = allowing();
+    let options = Options {
+        hide_expired: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(RequestType::GetAllLogins, &[]);
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+    assert_eq!(
+        entries(&response).len(),
+        1,
+        "the expired entry is among the ones that look like a URL"
+    );
+}
+
+/// The answer carries the fields the entry has of its own, and
+/// nothing else.
+#[test]
+fn the_answer_carries_the_fields_the_entry_has_of_its_own() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("Example", "https://example.invalid");
+    database.add_field(&uuid, "KPH: TOTP", "123456");
+
+    let user = allowing();
+    let options = Options {
+        return_string_fields: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://example.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    let fields = string_fields(&response, &client.key);
+    assert_eq!(
+        fields,
+        vec![("TOTP".to_string(), "123456".to_string())],
+        "the field is answered with under its name without the prefix"
+    );
+
+    // The fields are not in the clear: the answer carries them
+    // encrypted under the nonce it names.
+    let raw = response.to_json().to_string();
+    assert!(
+        !raw.contains("123456"),
+        "the value must not be in the clear: {raw}"
+    );
+}
+
+/// The title, the user name and the password are not carried a second
+/// time, under the names of the fields.
+#[test]
+fn the_standard_fields_are_not_carried_a_second_time() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("Example", "https://example.invalid");
+    database.add_field(&uuid, "KPH: TOTP", "123456");
+
+    let user = allowing();
+    let options = Options {
+        return_string_fields: true,
+        return_string_fields_with_kph_only: false,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://example.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    let fields = string_fields(&response, &client.key);
+    assert_eq!(
+        fields,
+        vec![("KPH: TOTP".to_string(), "123456".to_string())],
+        "the rule is off, so the field keeps its name: {fields:?}"
+    );
+}
+
+/// The fields are answered with in the order of their names.
+#[test]
+fn the_fields_are_answered_with_in_the_order_of_their_names() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("Example", "https://example.invalid");
+    database.add_field(&uuid, "KPH: Zebra", "z");
+    database.add_field(&uuid, "KPH: Apple", "a");
+
+    let user = allowing();
+    let options = Options {
+        return_string_fields: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://example.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    let names: Vec<String> = string_fields(&response, &client.key)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Apple".to_string(), "Zebra".to_string()],
+        "the fields come in the order of their names"
+    );
+}
+
+/// A field whose name does not begin with the prefix is not answered
+/// with while the rule is on.
+#[test]
+fn a_field_without_the_prefix_is_not_answered_with() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("Example", "https://example.invalid");
+    database.add_field(&uuid, "Other", "value");
+
+    let user = allowing();
+    let options = Options {
+        return_string_fields: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://example.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    assert!(
+        string_fields(&response, &client.key).is_empty(),
+        "the field is not answered with"
+    );
+}
+
+/// The answer carries no fields when the option is off.
+#[test]
+fn the_answer_carries_no_fields_when_the_option_is_off() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("Example", "https://example.invalid");
+    database.add_field(&uuid, "KPH: TOTP", "123456");
+
+    let user = allowing();
+    let context = context(database, user);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://example.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    let entry = entries(&response);
+    assert!(
+        entry
+            .first()
+            .and_then(|entry| entry.get("StringFields"))
+            .is_none(),
+        "the answer carries no member for the fields"
+    );
+}
+
+/// A host that cannot say what fields an entry carries answers with no
+/// fields.
+#[test]
+fn a_host_that_cannot_say_what_fields_an_entry_carries_answers_with_no_fields() {
+    let database = Arc::new(MapDatabase::new().without_the_fields());
+    let uuid = database.add("Example", "https://example.invalid");
+    database.add_field(&uuid, "KPH: TOTP", "123456");
+
+    let user = allowing();
+    let options = Options {
+        return_string_fields: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(
+        RequestType::GetLogins,
+        &[("Url", "https://example.invalid/login")],
+    );
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    assert!(
+        string_fields(&response, &client.key).is_empty(),
+        "the host cannot say, so the answer carries no fields"
+    );
+}
+
+/// The request that asks for every entry that looks like a URL is
+/// answered with no fields.
+#[test]
+fn the_request_that_asks_for_every_entry_is_answered_with_no_fields() {
+    let database = Arc::new(MapDatabase::new());
+    let uuid = database.add("example.invalid", "https://example.invalid");
+    database.add_field(&uuid, "KPH: TOTP", "123456");
+
+    let user = allowing();
+    let options = Options {
+        return_string_fields: true,
+        ..Options::default()
+    };
+    let context = context_with(database, user, options);
+
+    let client = Client::new("PHP");
+    let response = answer(&context, &client.offer(&client.key));
+    assert!(
+        response.success,
+        "the association must succeed: {response:?}"
+    );
+
+    let body = client.request(RequestType::GetAllLogins, &[]);
+    let response = answer(&context, &body);
+    assert!(response.success, "the request must succeed: {response:?}");
+
+    let entry = entries(&response);
+    assert!(
+        entry
+            .first()
+            .and_then(|entry| entry.get("StringFields"))
+            .is_none(),
+        "the answer carries no member for the fields"
     );
 }

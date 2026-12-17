@@ -236,6 +236,9 @@ pub struct ResponseEntry {
     pub password: Option<String>,
     /// The entry's identifier.
     pub uuid: String,
+    /// The fields the entry carries of its own, when the answer
+    /// carries them.
+    pub string_fields: Option<Vec<ResponseStringField>>,
 }
 
 impl ResponseEntry {
@@ -248,6 +251,31 @@ impl ResponseEntry {
             object.insert("Password".into(), Value::String(password.clone()));
         }
         object.insert("Uuid".into(), Value::String(self.uuid.clone()));
+        if let Some(fields) = &self.string_fields {
+            object.insert(
+                "StringFields".into(),
+                Value::Array(fields.iter().map(ResponseStringField::to_json).collect()),
+            );
+        }
+        Value::Object(object)
+    }
+}
+
+/// A field of an entry, as the answer carries it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResponseStringField {
+    /// The field's name.
+    pub key: String,
+    /// The field's value.
+    pub value: String,
+}
+
+impl ResponseStringField {
+    /// The field as the client reads it.
+    pub fn to_json(&self) -> Value {
+        let mut object = Map::new();
+        object.insert("Key".into(), Value::String(self.key.clone()));
+        object.insert("Value".into(), Value::String(self.value.clone()));
         Value::Object(object)
     }
 }

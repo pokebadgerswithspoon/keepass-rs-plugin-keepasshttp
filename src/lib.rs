@@ -17,6 +17,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod capabilities;
 pub mod crypto;
 pub mod database;
 pub mod handlers;
@@ -33,6 +34,7 @@ use keepass_plugin_api::{
     plugin, Contributions, Dialog, Field, FieldKind, Host, Outcome, OwnedHostApi, Plugin,
 };
 
+use crate::capabilities::Capabilities;
 use crate::handlers::Context;
 use crate::host::{HostDatabase, HostSettings, HostUser};
 use crate::settings::Options;
@@ -60,6 +62,11 @@ enum Pending {
 pub struct State {
     /// The host's table.
     host: Arc<OwnedHostApi>,
+    /// What the host can do.
+    ///
+    /// The options the user is offered and the handlers that run are
+    /// both about what the host can carry, and they read it here.
+    capabilities: Capabilities,
     /// The options the user chose.
     options: Arc<RwLock<Options>>,
     /// The user the plugin asks.
@@ -78,9 +85,10 @@ impl State {
     /// The state over the table the host gave the plugin.
     pub fn new(host: Arc<OwnedHostApi>) -> Self {
         let settings = HostSettings::new(host.clone());
-        let options = Arc::new(RwLock::new(Options::read(&settings)));
-        let user = Arc::new(HostUser::new(host.clone()));
         let database = Arc::new(HostDatabase::new(host.clone()));
+        let capabilities = database.capabilities();
+        let options = Arc::new(RwLock::new(Options::read(&settings, &capabilities)));
+        let user = Arc::new(HostUser::new(host.clone()));
         let context = Arc::new(Context {
             database: database.clone(),
             user: user.clone(),
@@ -88,6 +96,7 @@ impl State {
         });
         Self {
             host,
+            capabilities,
             options,
             user,
             database,
@@ -160,7 +169,7 @@ impl State {
     /// Ask the user for the options, and keep what the user chose.
     pub fn ask_for_the_options(&self) {
         let options = self.options.read().expect("the options").clone();
-        let fields = options.as_fields();
+        let fields = options.as_fields(&self.capabilities);
 
         let mut question = Dialog::new("KeePassHTTP").with_text("The plugin's options:");
         for (name, value, check) in &fields {
@@ -186,7 +195,11 @@ impl State {
         if !accepted {
             return;
         }
-        let fields = self.options.read().expect("the options").as_fields();
+        let fields = self
+            .options
+            .read()
+            .expect("the options")
+            .as_fields(&self.capabilities);
         let chosen: Vec<(String, String)> = fields
             .iter()
             .enumerate()
@@ -194,10 +207,10 @@ impl State {
                 (name.clone(), values.get(place).cloned().unwrap_or_default())
             })
             .collect();
-        let Some(chosen) = Options::from_fields(&chosen) else {
+        let Some(chosen) = Options::from_fields(&chosen, &self.capabilities) else {
             return;
         };
-        chosen.write(&HostSettings::new(self.host.clone()));
+        chosen.write(&HostSettings::new(self.host.clone()), &self.capabilities);
         *self.options.write().expect("the options") = chosen;
 
         // The server listens on the port the options name, so it is
