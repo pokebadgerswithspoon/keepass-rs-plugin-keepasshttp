@@ -78,8 +78,7 @@ it has handed a credential over.
 ### Requirement: The plugin does not offer the options the interface cannot carry
 
 The plugin SHALL NOT offer the options the reference plugin offers that
-the interface cannot carry: searching every open database, and
-answering with the entries' own fields.
+the interface cannot carry: searching every open database.
 
 #### Scenario: The options that are not offered
 
@@ -124,6 +123,28 @@ The option SHALL be off by default, the way the reference's option is.
 - **WHEN** the host does not tell the plugin whether an entry has
   expired
 - **THEN** the plugin does not offer the option
+
+### Requirement: The plugin offers the options that answer with the entries' own fields
+
+The plugin SHALL offer the user the options that answer with the
+entries' own fields, and the option that narrows them, when the host
+can say what fields an entry carries.
+
+The option that answers with them SHALL be off by default, and the
+option that narrows them SHALL be on by default, the way the
+reference's two are.
+
+#### Scenario: The options are offered
+
+- **WHEN** the host can say what fields an entry carries
+- **THEN** the plugin offers the option that answers with the entries'
+  own fields, and the option that narrows them
+
+#### Scenario: The host cannot say what fields an entry carries
+
+- **WHEN** the host does not tell the plugin what fields an entry
+  carries
+- **THEN** the plugin offers neither of the options
 
 ### Requirement: The plugin keeps the keys it shares with clients
 
