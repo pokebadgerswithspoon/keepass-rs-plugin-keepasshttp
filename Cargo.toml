@@ -10,7 +10,7 @@ repository = "https://github.com/pokebadgerswithspoon/keepass-rs-plugin-keepassh
 # The keepass-rs tag a released plugin is built against. A release
 # rewrites the dependency on the interface to pin this tag, and fails
 # when the tag is not there.
-interface-tag = "v0.2.0"
+interface-tag = "v0.3.0"
 
 [lib]
 name = "keepass_rs_plugin_keepasshttp"

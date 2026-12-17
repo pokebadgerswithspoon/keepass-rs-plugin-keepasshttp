@@ -206,14 +206,14 @@ works while developing against a checkout of keepass-rs; a **git
 dependency pinned to a tag** is what a released plugin uses:
 
 ```toml
-keepass-plugin-api = { git = "https://github.com/pokebadgerswithspoon/keepass-rs", tag = "v0.2.0" }
+keepass-plugin-api = { git = "https://github.com/pokebadgerswithspoon/keepass-rs", tag = "v0.3.0" }
 ```
 
 The tag is pinned in the manifest, beside the version it belongs with:
 
 ```toml
 [package.metadata.keepasshttp]
-interface-tag = "v0.2.0"
+interface-tag = "v0.3.0"
 ```
 
 `scripts/interface` reads it, rewrites the dependency to pin it, and
